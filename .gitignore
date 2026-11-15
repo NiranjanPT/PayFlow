@@ -1,0 +1,13 @@
+# Build output
+target/
+
+# Real database credentials: never commit. Copy db.properties.example instead.
+src/main/resources/db.properties
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project

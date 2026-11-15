@@ -1,0 +1,14 @@
+# Copy this file to db.properties (same folder) and put in your real password.
+# db.properties is git-ignored, so your password never reaches GitHub.
+
+db.driver=com.mysql.cj.jdbc.Driver
+db.url=jdbc:mysql://localhost:3306/payflow
+db.username=payflow
+db.password=CHANGE_ME
+db.pool.max-size=10
+
+# validate = Hibernate checks that the tables match the entities and refuses
+# to start if they don't. It never creates or changes tables in MySQL.
+hibernate.hbm2ddl.auto=validate
+# true = print every SQL statement Hibernate runs (handy while learning)
+hibernate.show_sql=false
