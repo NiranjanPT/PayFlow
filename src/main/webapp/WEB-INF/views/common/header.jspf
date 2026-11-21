@@ -19,6 +19,7 @@
             <div class="d-flex align-items-center gap-3">
                 <c:if test="${not sessionScope.loggedInUser.admin}">
                     <a class="link-light small" href="<c:url value='/transfer'/>">Send money</a>
+                    <a class="link-light small" href="<c:url value='/history'/>">History</a>
                 </c:if>
                 <span class="text-white small">
                     <c:out value="${sessionScope.loggedInUser.fullName}"/>

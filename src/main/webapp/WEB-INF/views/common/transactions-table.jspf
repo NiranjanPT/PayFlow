@@ -1,0 +1,58 @@
+<%-- Statement table shared by the dashboard and the history page.
+     The including page must provide:
+       ${transactions}  a List of TransactionView
+       ${account}       the viewer's account (to tell "sent" from "received")
+     and declare the "c" and "fmt" taglibs. --%>
+<c:choose>
+    <c:when test="${empty transactions}">
+        <p class="text-muted mb-0">No transactions to show.</p>
+    </c:when>
+    <c:otherwise>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Details</th>
+                    <th class="d-none d-md-table-cell">Reference</th>
+                    <th class="text-end">Amount</th>
+                    <th>Status</th>
+                </tr>
+                </thead>
+                <tbody>
+                <c:forEach var="tx" items="${transactions}">
+                    <c:set var="sent" value="${tx.fromVpa eq account.vpa}"/>
+                    <c:set var="failed" value="${tx.status eq 'FAILED'}"/>
+                    <tr>
+                        <td class="small text-nowrap"><c:out value="${tx.createdAtText}"/></td>
+                        <td>
+                            <c:choose>
+                                <c:when test="${sent}">
+                                    To <c:out value="${empty tx.toVpa ? '(unknown VPA)' : tx.toVpa}"/>
+                                </c:when>
+                                <c:otherwise>
+                                    From <c:out value="${tx.fromVpa}"/>
+                                </c:otherwise>
+                            </c:choose>
+                            <c:if test="${not empty tx.remark}">
+                                <div class="small text-muted"><c:out value="${tx.remark}"/></div>
+                            </c:if>
+                            <c:if test="${failed}">
+                                <div class="small text-danger"><c:out value="${tx.failureReason}"/></div>
+                            </c:if>
+                        </td>
+                        <td class="small font-monospace d-none d-md-table-cell"><c:out value="${tx.referenceId}"/></td>
+                        <%-- Failed attempts moved no money: grey, no sign --%>
+                        <td class="text-end fw-semibold text-nowrap ${failed ? 'text-muted' : (sent ? 'text-danger' : 'text-success')}">
+                            ${failed ? '' : (sent ? '-' : '+')}&#8377;<fmt:formatNumber value="${tx.amount}" minFractionDigits="2" maxFractionDigits="2"/>
+                        </td>
+                        <td>
+                            <span class="badge ${failed ? 'text-bg-secondary' : 'text-bg-success'}"><c:out value="${tx.status}"/></span>
+                        </td>
+                    </tr>
+                </c:forEach>
+                </tbody>
+            </table>
+        </div>
+    </c:otherwise>
+</c:choose>

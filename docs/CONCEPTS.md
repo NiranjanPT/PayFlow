@@ -534,3 +534,112 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 - **Where:** `TransferIntegrationTest.concurrentTransfersFromOneAccountNeverOverdraw()`: `ExecutorService`, `CountDownLatch`, `Future`, `@RepeatedTest(5)`
 - **What:** Two threads wait at a latch (`startSignal`) and are released together, so both read the balance before either writes. The test asserts what must ALWAYS be true (one success, balance never below zero, total money unchanged), whichever thread wins. It's repeated because timing varies; the printed output showed a real `@Version` collision in every round.
 - **If removed:** "Two payments at once" would only ever be tested by luck in production.
+
+---
+
+# Phase 4: Dashboard, history, pagination, CSV
+
+### The journey of a history request
+
+```
+GET /payflow/history?from=2026-11-01&to=2026-11-21&page=1
+  -> AuthInterceptor -> HistoryController.history(@ModelAttribute HistoryFilter, BindingResult)
+       "abc" as a date?   -> typeMismatch -> page shows "Enter a valid date", no query
+       from > to?         -> rejectValue("to") -> page shows the error, no query
+  -> HistoryService.getHistoryPage()   @Transactional(readOnly = true)
+       1. countHistory()  SELECT COUNT(t) FROM Transaction t JOIN ... LEFT JOIN ... WHERE ...
+       2. findHistory()   SELECT new TransactionView(...) ... ORDER BY t.createdAt DESC
+                          setFirstResult(10).setMaxResults(10)  ->  SQL: LIMIT 10 OFFSET 10
+  -> PageResult (10 rows + "page 2 of 7") -> history.jsp -> transactions-table.jspf
+```
+
+## Q. Queries
+
+### 87. Explicit JPQL joins: `JOIN` vs `LEFT JOIN`
+- **Where:** `TransactionDaoImpl.HISTORY_FROM`: `FROM Transaction t JOIN t.fromAccount f LEFT JOIN t.toAccount p`
+- **What:** A join walks a relationship and gives the other side an alias (`f`, `p`) for use in SELECT and WHERE. `JOIN` (inner) keeps only rows where the related row exists. `LEFT JOIN` keeps the row anyway and fills the other side with NULL.
+- **If removed (`JOIN t.toAccount p`):** Failed attempts to an unknown VPA have no payee, so an inner join silently drops them from the history. (Phase 4 experiment.)
+
+### 88. Constructor expression (DTO projection)
+- **Where:** `TransactionDaoImpl.findHistory()`: `SELECT new com.payflow.dto.TransactionView(t.id, ..., f.vpa, p.vpa, ...)`; `dto/TransactionView.java`
+- **What:** Instead of entities, Hibernate calls this constructor once per row with exactly the columns asked for. The result is plain read-only data: no lazy proxies, no dirty checking, and only the needed columns travel from MySQL. The parameter order and types must match the SELECT list.
+- **If removed (return `Transaction` entities to the JSP):** `${tx.fromAccount.vpa}` would throw `LazyInitializationException` after the transaction closes. "Fixing" it with EAGER fetching would load whole accounts for every row.
+
+### 89. The N+1 query problem (and `JOIN FETCH`, the other cure)
+- **Where:** avoided by #88; the alternative would be `SELECT t FROM Transaction t JOIN FETCH t.fromAccount LEFT JOIN FETCH t.toAccount ...`
+- **What:** "N+1" = 1 query for the list plus 1 extra query per row to load a lazy relation: 10 rows means 11 queries, 1,000 rows means 1,001. A projection (#88) or `JOIN FETCH` loads everything in ONE query. `JOIN FETCH` returns managed entities; a projection returns lightweight DTOs, which suit read-only screens.
+- **If removed:** Pages get slower as history grows, while every single query still looks "fast" in the logs.
+
+### 90. Pagination: `setFirstResult` / `setMaxResults` + COUNT
+- **Where:** `TransactionDaoImpl.findHistory()` / `countHistory()`; `HistoryService.getHistoryPage()`; `dto/PageResult.java`
+- **What:** `setFirstResult(page × 10).setMaxResults(10)` becomes `LIMIT 10 OFFSET 20` in MySQL, so the database sends one page only. A second `COUNT` query gives the total for "Page 3 of 7". `ORDER BY createdAt DESC, id DESC` makes the order stable: two rows from the same second always come out in the same order, so none repeats or goes missing between pages. A hand-typed `?page=99` is clamped to the last page.
+- **If removed (load everything, show 10 in the JSP):** Every page view transfers the whole history; after a year of payments the page takes seconds and uses lots of memory.
+
+### 91. Dynamic JPQL, built safely
+- **Where:** `TransactionDaoImpl.dateConditions()` and `setHistoryParameters()`
+- **What:** The dashboard needs no date bounds, but the history page does. We append only *fixed* text (`" AND t.createdAt >= :from"`) and always pass the values as parameters. Same query family, still injection-proof.
+- **If removed (concatenating the dates into the string):** Today the dates are `LocalDate`s and harmless, but the habit of gluing input into queries is exactly how SQL injection starts.
+
+### 92. Half-open date ranges
+- **Where:** `HistoryService.getHistoryPage()`: `from.atStartOfDay()` … `to.plusDays(1).atStartOfDay()`, with `>=` and `<`
+- **What:** The user picks whole days, both inclusive. "To 21 Nov" must include 21 Nov 23:59:59.999, so we ask for `createdAt < 22 Nov 00:00`. A half-open range `[start, end)` has no gaps and no double counting.
+- **If removed (`createdAt <= 21 Nov 00:00`):** Everything after midnight on the last day disappears, so the last day of every statement would be missing. `HistoryServiceTest.dateFilterUsesInclusiveDays()` guards this.
+
+### 93. Privacy rules inside the query
+- **Where:** `TransactionDaoImpl.HISTORY_OWNER`: `f.id = :accountId OR (p.id = :accountId AND t.status = :success)`
+- **What:** You see everything you sent, including your failed attempts, but only *successful* payments you received. Someone else's failed attempt to pay you (wrong PIN, no balance) is their business.
+- **If removed (`OR p.id = :accountId`):** Your history would list strangers' failed attempts, revealing that they had a wrong PIN or too little money.
+
+## R. Web layer
+
+### 94. GET form + `@ModelAttribute` binding for a filter
+- **Where:** `history.jsp` (`<form:form method="get">`), `HistoryController.history(@ModelAttribute("filter") HistoryFilter filter, BindingResult bindingResult, ...)`, `form/HistoryFilter.java`
+- **What:** Filtering only reads, so it's a GET: the values travel as `?from=...&to=...&page=...`, and the URL can be bookmarked, refreshed and reused for the CSV link. Spring binds query parameters to the filter object just as it binds POSTed forms. `BindingResult` catches conversion errors even without `@Valid`.
+- **If removed (POST for the filter):** Refresh gives "Confirm form resubmission", pages can't be bookmarked, and the "Older" link couldn't carry the filter.
+
+### 95. `@DateTimeFormat` and the conversion service
+- **Where:** `HistoryFilter.from` / `to`: `@DateTimeFormat(iso = DateTimeFormat.ISO.DATE)`
+- **What:** Tells Spring's conversion service how to turn the text `2026-11-21` into a `LocalDate` and back. That's also how `<form:input type="date">` gets its value. An unparseable value becomes a `typeMismatch` field error ("Enter a valid date", from `messages.properties`).
+- **If removed:** Spring wouldn't know the date format: `?from=2026-11-21` fails to bind and the filter never works.
+
+### 96. `c:url` + `c:param`
+- **Where:** `history.jsp`: the Previous/Next links and the CSV link
+- **What:** Builds a URL with the context path and properly URL-encoded parameters, so the paging links carry the current filter along.
+- **If removed (hand-written `href="history?page=2"`):** Clicking "Older" would lose the date range and jump back to the last 30 days.
+
+### 97. Writing a file to the response
+- **Where:** `HistoryController.exportCsv(..., HttpServletResponse response)` returns `void`
+- **What:** When a handler takes the `HttpServletResponse` and returns `void`, Spring assumes it wrote the response itself and renders no view. We set:
+  - `Content-Type: text/csv` and UTF-8;
+  - `Content-Disposition: attachment; filename="..."` so the browser downloads the file;
+  - `Cache-Control: no-store` because it's a bank statement.
+
+  Bad input returns `sendError(400)`.
+- **If removed (no `Content-Disposition`):** Many browsers would display the CSV as text in the tab instead of saving it.
+
+### 98. CSV format, CSV injection and the BOM
+- **Where:** `util/CsvUtils.field()`, `HistoryService.writeCsv()`, `writer.write('﻿')` in `HistoryController`
+- **What:** RFC 4180 rules: a field containing a comma, quote or newline is wrapped in quotes, with inner quotes doubled; lines end in `\r\n`. *CSV injection*: Excel runs any cell starting with `= + - @` as a formula, so a remark like `=HYPERLINK("http://evil", "Click")` becomes a live link on the customer's PC; a leading `'` makes it plain text. The *BOM* (bytes `EF BB BF`) tells Excel the file is UTF-8, so ₹ and accented names display correctly.
+- **If removed:** A remark "Rent, November" splits into two columns, attacker-written remarks execute as formulas, and Excel shows ₹ as `â‚¹`.
+
+### 99. A reusable JSP fragment with "parameters"
+- **Where:** `common/transactions-table.jspf`, included by `dashboard.jsp` and `history.jsp`; `<c:set var="transactions" value="${page.content}"/>`
+- **What:** One table, two pages. A static include can't take arguments, so the including page sets agreed-upon variables (`transactions`, `account`) first. The fragment also shows EL's ternary (`${failed ? 'text-muted' : ...}`) and enum comparison (`tx.status eq 'FAILED'`).
+- **If removed:** Two copies of the table drift apart; a fix in one is forgotten in the other.
+
+### 100. Utility class and an export cap
+- **Where:** `CsvUtils` (`final` class, `private` constructor, `static` methods); `HistoryService.MAX_EXPORT_ROWS`
+- **What:** `final` + private constructor = "nobody can create or extend this; just call its static methods". The 10,000-row cap stops one huge export from pulling millions of rows into memory.
+- **If removed (no cap):** One user exporting ten years of history could slow the server for everyone.
+
+## S. Testing
+
+### 101. Back-dating rows to test date filters
+- **Where:** `HistoryServiceTest.dateFilterUsesInclusiveDays()`: `jdbc.update("UPDATE transactions SET created_at = ? ...", longAgo)`
+- **What:** `@PrePersist` always stamps "now", so the test edits the timestamp directly with `JdbcTemplate`, even putting it at 23:59:30, to prove the last day of a range is fully included.
+- **If removed:** The date filter is never tested across days, and an off-by-one bug at midnight would go unnoticed.
+
+### 102. Testing a download with MockMvc
+- **Where:** `HistoryControllerTest.csvExportIsADownloadWithTheFilteredRows()`
+- **What:** `MockHttpServletResponse` exposes the status, headers and body. `getContentAsString(StandardCharsets.UTF_8)` reads the body as UTF-8 so the BOM and ₹ compare correctly.
+- **If removed:** Header mistakes (a missing `attachment`) only show up when someone clicks the button in a browser.
