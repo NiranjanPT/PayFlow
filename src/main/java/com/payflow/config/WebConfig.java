@@ -1,5 +1,6 @@
 package com.payflow.config;
 
+import com.payflow.interceptor.AdminInterceptor;
 import com.payflow.interceptor.AuthInterceptor;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
@@ -47,11 +48,18 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addResourceHandler("/static/**").addResourceLocations("/static/");
     }
 
-    /** Every page needs a logged-in user, except login, register and static files. */
+    /**
+     * Interceptors run in the order they are added:
+     *   1. AuthInterceptor:  every page needs a logged-in user, except login,
+     *                        register and static files
+     *   2. AdminInterceptor: /admin/** additionally needs the ADMIN role
+     */
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new AuthInterceptor())
                 .addPathPatterns("/**")
                 .excludePathPatterns("/login", "/register", "/static/**");
+        registry.addInterceptor(new AdminInterceptor())
+                .addPathPatterns("/admin/**");
     }
 }

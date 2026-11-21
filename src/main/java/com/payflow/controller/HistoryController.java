@@ -14,13 +14,12 @@ import org.springframework.web.bind.annotation.SessionAttribute;
 
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.time.LocalDate;
 
 @Controller
 public class HistoryController {
 
-    /** Without a filter, show the last 30 days (today included). */
-    private static final int DEFAULT_DAYS = 30;
+    /** The Unicode "byte order mark" character, code point FEFF. */
+    private static final char BYTE_ORDER_MARK = (char) 0xFEFF;
 
     private final HistoryService historyService;
     private final AccountService accountService;
@@ -38,7 +37,7 @@ public class HistoryController {
                           Model model) {
         accountService.findAccountOfUser(user.getId())
                 .ifPresent(account -> model.addAttribute("account", account));
-        if (isValid(filter, bindingResult)) {
+        if (filter.applyDefaultsAndValidate(bindingResult)) {
             model.addAttribute("page", historyService.getHistoryPage(
                     user.getId(), filter.getFrom(), filter.getTo(), filter.getPage()));
         }
@@ -54,7 +53,7 @@ public class HistoryController {
                           @ModelAttribute("filter") HistoryFilter filter,
                           BindingResult bindingResult,
                           HttpServletResponse response) throws IOException {
-        if (!isValid(filter, bindingResult)) {
+        if (!filter.applyDefaultsAndValidate(bindingResult)) {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid date range");
             return;
         }
@@ -69,27 +68,8 @@ public class HistoryController {
 
         PrintWriter writer = response.getWriter();
         // Byte Order Mark: tells Excel the file is UTF-8, so ₹ and names like Zoë show correctly
-        writer.write('﻿');
+        writer.write(BYTE_ORDER_MARK);
         historyService.writeCsv(user.getId(), filter.getFrom(), filter.getTo(), writer);
         writer.flush();
-    }
-
-    /** Fills in default dates, then checks the range. Errors go into bindingResult. */
-    private boolean isValid(HistoryFilter filter, BindingResult bindingResult) {
-        LocalDate today = LocalDate.now();
-        if (filter.getTo() == null && !bindingResult.hasFieldErrors("to")) {
-            filter.setTo(today);
-        }
-        if (filter.getFrom() == null && !bindingResult.hasFieldErrors("from")) {
-            filter.setFrom(today.minusDays(DEFAULT_DAYS - 1));
-        }
-        if (bindingResult.hasErrors()) {
-            return false; // e.g. "abc" typed as a date: typeMismatch
-        }
-        if (filter.getFrom().isAfter(filter.getTo())) {
-            bindingResult.rejectValue("to", "range", "'To' must be on or after 'From'");
-            return false;
-        }
-        return true;
     }
 }

@@ -17,10 +17,16 @@
         <a class="navbar-brand fw-semibold" href="<c:url value='/dashboard'/>">PayFlow</a>
         <c:if test="${not empty sessionScope.loggedInUser}">
             <div class="d-flex align-items-center gap-3">
-                <c:if test="${not sessionScope.loggedInUser.admin}">
-                    <a class="link-light small" href="<c:url value='/transfer'/>">Send money</a>
-                    <a class="link-light small" href="<c:url value='/history'/>">History</a>
-                </c:if>
+                <c:choose>
+                    <c:when test="${sessionScope.loggedInUser.admin}">
+                        <a class="link-light small" href="<c:url value='/admin/transactions'/>">All transactions</a>
+                        <a class="link-light small" href="<c:url value='/admin/daily-totals'/>">Daily totals</a>
+                    </c:when>
+                    <c:otherwise>
+                        <a class="link-light small" href="<c:url value='/transfer'/>">Send money</a>
+                        <a class="link-light small" href="<c:url value='/history'/>">History</a>
+                    </c:otherwise>
+                </c:choose>
                 <span class="text-white small">
                     <c:out value="${sessionScope.loggedInUser.fullName}"/>
                     <c:if test="${sessionScope.loggedInUser.admin}">(Admin)</c:if>

@@ -112,7 +112,8 @@ class HistoryControllerTest {
                 response.getHeader("Content-Disposition"));
 
         String body = response.getContentAsString(StandardCharsets.UTF_8);
-        assertTrue(body.startsWith("﻿Date,Reference ID,Type"), "BOM + header expected");
+        assertEquals(0xFEFF, body.charAt(0), "file must start with the UTF-8 byte order mark");
+        assertTrue(body.substring(1).startsWith("Date,Reference ID,Type"), body);
         assertTrue(body.contains(",SENT,alice@payflow,bob@payflow,75.00,SUCCESS,"), body);
     }
 

@@ -1,19 +1,42 @@
 package com.payflow.controller;
 
+import com.payflow.exception.AccessDeniedException;
+import com.payflow.exception.NotFoundException;
 import com.payflow.exception.TransferException;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.ConcurrencyFailureException;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.servlet.ModelAndView;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
 /**
- * ONE place that turns exceptions from any controller into a user-friendly
- * response. Controllers stay free of try/catch blocks.
+ * ONE place that turns exceptions from any controller (or interceptor) into a
+ * user-friendly response. Controllers stay free of try/catch blocks.
  *
- * Every handler follows Post/Redirect/Get: put a flash message, redirect.
+ * Spring picks the handler whose exception type is the CLOSEST match, so the
+ * catch-all Exception handler at the bottom is only used when nothing more
+ * specific fits.
+ *
+ *   TransferException             -> flash message, back to the transfer form
+ *   ConcurrencyFailureException   -> flash "please try again", back to the form
+ *   AccessDeniedException         -> 403 error page
+ *   NotFoundException             -> 404 error page
+ *   anything else                 -> its own status (404, 405, 400) or 500
  */
 @ControllerAdvice
 public class GlobalExceptionHandler {
+
+    // java.util.logging is built into the JDK; Tomcat writes it to its console and log files
+    private static final Logger LOG = Logger.getLogger(GlobalExceptionHandler.class.getName());
+
+    // ---------- money transfer problems: Post/Redirect/Get with a flash message ----------
 
     /**
      * Any broken transfer rule: InsufficientBalanceException, InvalidPinException,
@@ -38,5 +61,60 @@ public class GlobalExceptionHandler {
                 "Another payment on this account was being processed at the same moment. "
                         + "No money was moved. Please try again.");
         return "redirect:/transfer";
+    }
+
+    // ---------- everything else: an error page with the right HTTP status ----------
+
+    /** Thrown by AdminInterceptor when a normal user opens an /admin page. */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ModelAndView handleAccessDenied(AccessDeniedException ex) {
+        return errorPage(HttpStatus.FORBIDDEN, "Access denied", ex.getMessage());
+    }
+
+    @ExceptionHandler(NotFoundException.class)
+    public ModelAndView handleNotFound(NotFoundException ex) {
+        return errorPage(HttpStatus.NOT_FOUND, "Not found", ex.getMessage());
+    }
+
+    /**
+     * The safety net.
+     * - Spring's own web exceptions (unknown URL, wrong HTTP method, missing
+     *   parameter...) implement ErrorResponse and already know their status.
+     * - TypeMismatchException: e.g. /admin/transactions/abc/flag, where "abc" is not a number.
+     * - Anything else is a bug: log every detail for developers, but show the
+     *   user only a calm message, never a stack trace (it reveals internals).
+     */
+    @ExceptionHandler(Exception.class)
+    public ModelAndView handleAnythingElse(Exception ex, HttpServletRequest request) {
+        if (ex instanceof ErrorResponse errorResponse) {
+            HttpStatus status = HttpStatus.valueOf(errorResponse.getStatusCode().value());
+            return errorPage(status, status.getReasonPhrase(), friendlyMessageFor(status));
+        }
+        if (ex instanceof TypeMismatchException) {
+            return errorPage(HttpStatus.BAD_REQUEST, "Bad request", friendlyMessageFor(HttpStatus.BAD_REQUEST));
+        }
+        LOG.log(Level.SEVERE, "Unexpected error on " + request.getMethod() + " " + request.getRequestURI(), ex);
+        return errorPage(HttpStatus.INTERNAL_SERVER_ERROR, "Something went wrong",
+                "An unexpected error occurred. Please try again; if it keeps happening, contact support.");
+    }
+
+    // ---------- helpers ----------
+
+    private ModelAndView errorPage(HttpStatus status, String title, String message) {
+        ModelAndView modelAndView = new ModelAndView("error"); // /WEB-INF/views/error.jsp
+        modelAndView.setStatus(status);                        // the real HTTP status code, not 200
+        modelAndView.addObject("statusCode", status.value());
+        modelAndView.addObject("title", title);
+        modelAndView.addObject("message", message);
+        return modelAndView;
+    }
+
+    private String friendlyMessageFor(HttpStatus status) {
+        return switch (status) {
+            case NOT_FOUND -> "We could not find that page. Check the address, or go back to your dashboard.";
+            case METHOD_NOT_ALLOWED -> "That page cannot be opened this way.";
+            case BAD_REQUEST -> "The request contained an invalid value.";
+            default -> "The request could not be completed.";
+        };
     }
 }

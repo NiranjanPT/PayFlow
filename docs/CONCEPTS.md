@@ -618,7 +618,7 @@ GET /payflow/history?from=2026-11-01&to=2026-11-21&page=1
 - **If removed (no `Content-Disposition`):** Many browsers would display the CSV as text in the tab instead of saving it.
 
 ### 98. CSV format, CSV injection and the BOM
-- **Where:** `util/CsvUtils.field()`, `HistoryService.writeCsv()`, `writer.write('﻿')` in `HistoryController`
+- **Where:** `util/CsvUtils.field()`, `HistoryService.writeCsv()`, `writer.write(BYTE_ORDER_MARK)` in `HistoryController`
 - **What:** RFC 4180 rules: a field containing a comma, quote or newline is wrapped in quotes, with inner quotes doubled; lines end in `\r\n`. *CSV injection*: Excel runs any cell starting with `= + - @` as a formula, so a remark like `=HYPERLINK("http://evil", "Click")` becomes a live link on the customer's PC; a leading `'` makes it plain text. The *BOM* (bytes `EF BB BF`) tells Excel the file is UTF-8, so ₹ and accented names display correctly.
 - **If removed:** A remark "Rent, November" splits into two columns, attacker-written remarks execute as formulas, and Excel shows ₹ as `â‚¹`.
 
@@ -643,3 +643,118 @@ GET /payflow/history?from=2026-11-01&to=2026-11-21&page=1
 - **Where:** `HistoryControllerTest.csvExportIsADownloadWithTheFilteredRows()`
 - **What:** `MockHttpServletResponse` exposes the status, headers and body. `getContentAsString(StandardCharsets.UTF_8)` reads the body as UTF-8 so the BOM and ₹ compare correctly.
 - **If removed:** Header mistakes (a missing `attachment`) only show up when someone clicks the button in a browser.
+
+---
+
+# Phase 5: Admin, error handling, documentation
+
+> For a step-by-step trace of one payment through every layer, see
+> [REQUEST_FLOW.md](REQUEST_FLOW.md).
+
+## T. Admin and access control
+
+### 103. Role check with a second interceptor
+- **Where:** `interceptor/AdminInterceptor.preHandle()`; registered in `WebConfig.addInterceptors()` for `/admin/**`
+- **What:** Interceptors run in the order they are registered. `AuthInterceptor` first answers "is anyone logged in?" (no means redirect to login). `AdminInterceptor` then answers "is it an admin?" (no means `AccessDeniedException`). An exception thrown in `preHandle` goes to the same `@ControllerAdvice` as controller exceptions, so it gets the same 403 page.
+- **If removed:** Any logged-in user who typed `/payflow/admin/transactions` would see every customer's transactions and could flag them. Hiding the menu link is not security.
+
+### 104. `@RequestMapping` on the class: a URL prefix
+- **Where:** `AdminController`: `@RequestMapping("/admin")` + `@GetMapping("/transactions")` = `/admin/transactions`
+- **What:** The class-level mapping is put in front of every method mapping, so all admin URLs share one prefix. That's also what makes the `/admin/**` interceptor pattern line up with them.
+- **If removed:** Each method would have to repeat `/admin/`, and a forgotten prefix would put a page outside the interceptor's protection.
+
+### 105. `@PathVariable` and `@RequestParam`
+- **Where:** `AdminController.setFlagged(@PathVariable Long id, @RequestParam boolean flagged, ...)` for `POST /admin/transactions/42/flag` with `flagged=true`
+- **What:** `@PathVariable` takes a value from the URL path (the `42`); it's the natural way to point at one record. `@RequestParam` takes a single request parameter and is *required* by default. Both match by parameter name, thanks to the `-parameters` compiler flag (#4).
+- **If removed / wrong input:** `/admin/transactions/abc/flag` gives a 400 because "abc" isn't a `Long`, and a missing `flagged` also gives a 400. `ErrorHandlingTest` checks both.
+
+### 106. `addAttribute` vs `addFlashAttribute`
+- **Where:** `AdminController.setFlagged()`
+- **What:** `addFlashAttribute("success", ...)` is hidden in the session and shown once after the redirect. `addAttribute("from", ...)` becomes part of the redirect URL (`?from=...&to=...&page=0`), so the admin returns to the same filtered page. Spring also uses those URL parameters to deliver the flash message only to that exact target.
+- **If removed (no `addAttribute`):** After every flag click, the admin is thrown back to page 1 with the default filter.
+
+### 107. `form:checkbox` and its hidden `_` field
+- **Where:** `admin/transactions.jsp`: `<form:checkbox path="flaggedOnly"/>`
+- **What:** Browsers send nothing for an unticked checkbox. Spring's tag adds a hidden `_flaggedOnly` field, so when only the marker arrives, Spring knows the box was shown and unticked, and sets `false`.
+- **If removed (plain checkbox):** Here it would still work by luck: each request builds a fresh filter whose `flaggedOnly` starts as `false`. But for a field that defaults to `true`, or a form object kept in the session, unticking would send nothing and the value would never change. The marker makes "unticked" an explicit `false`.
+
+### 108. Changing data needs POST, never a link
+- **Where:** the small `<form method="post">` per row in `admin/transactions.jsp`
+- **What:** GET must be safe to repeat and safe for browsers to prefetch, so anything that changes data (flagging, logout, payments) uses POST.
+- **If removed (`<a href=".../flag?flagged=true">`):** A browser prefetch, a crawler, or an `<img src=...>` on another site could flag transactions without anyone clicking.
+
+### 109. Updating one field: dirty checking again
+- **Where:** `AdminService.setFlagged()`: `findById` → `transaction.setFlagged(flagged)` with no `save()`
+- **What:** The loaded `Transaction` is managed inside `@Transactional`, so changing the field is enough: Hibernate writes the UPDATE at commit. An unknown id throws `NotFoundException`, which the advice turns into a 404 page.
+- **If removed (`@Transactional`):** There's no transaction, so the entity is detached the moment it's loaded, and the change is never saved.
+
+### 110. Form inheritance and logic in the form object
+- **Where:** `AdminTransactionFilter extends HistoryFilter`; `HistoryFilter.applyDefaultsAndValidate(BindingResult)`
+- **What:** Three pages (user history, admin list, daily totals) need "default to the last 30 days, check from ≤ to". That logic lives once, in the filter, and the admin filter just adds `flaggedOnly`.
+- **If removed:** Three copies of the same date checks would slowly drift apart.
+
+## U. SQL: GROUP BY
+
+### 111. `GROUP BY` with `COUNT` and `SUM`
+- **Where:** `TransactionDaoImpl.dailyTotals()`; `dto/DailyTotal.java`; page `admin/daily-totals.jsp`
+- **What:** `GROUP BY CAST(t.createdAt AS LocalDate)` puts all rows of the same day into one group; `COUNT(t)` and `SUM(t.amount)` are then calculated per group, giving one result row per day. `WHERE t.status = SUCCESS` filters rows *before* grouping (failed attempts aren't money moved). MySQL's default `ONLY_FULL_GROUP_BY` mode requires every selected non-aggregate expression to appear in `GROUP BY`; ours is the same `CAST`, so it's accepted.
+- **If removed (load every transaction and add them up in Java):** Same numbers, but a month of data means sending hundreds of thousands of rows instead of 30.
+
+### 112. `CAST(... AS LocalDate)`: a Hibernate HQL extension
+- **Where:** same query
+- **What:** Cuts the time off a timestamp (21 Nov 21:45 → 21 Nov). Standard JPQL 3.1 has no such cast; Hibernate's HQL (a superset of JPQL) does, and turns it into `cast(created_at as date)` for MySQL or H2. Worth knowing: this query ties the DAO to Hibernate.
+- **If removed (grouping by `t.createdAt` itself):** Every transaction has its own timestamp, so every "group" would contain one row: no daily totals at all.
+
+### 113. `WHERE` vs `HAVING`
+- **Where:** concept only (`dailyTotals` uses `WHERE`)
+- **What:** `WHERE` filters individual rows *before* grouping; `HAVING` filters whole groups *after*. Example: "days with more than ₹1,00,000 moved" would be `... GROUP BY day HAVING SUM(t.amount) > 100000`.
+- **If removed:** Not applicable; know the difference, it's the classic GROUP BY question.
+
+### 114. Java streams for the grand total
+- **Where:** `AdminController.dailyTotals()`: `mapToLong(DailyTotal::getTransferCount).sum()` and `map(DailyTotal::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add)`
+- **What:** The daily rows are already small, so the footer total is added up in Java. `reduce` starts at zero and adds each `BigDecimal` in turn (remember `BigDecimal` is immutable, #77).
+- **If removed:** No "Total" footer row; or a second database query just for it.
+
+## V. Error handling polish
+
+### 115. How Spring chooses an `@ExceptionHandler`
+- **Where:** `GlobalExceptionHandler`: handlers for `TransferException`, `ConcurrencyFailureException`, `AccessDeniedException`, `NotFoundException`, and `Exception` (catch-all)
+- **What:** For a thrown exception, Spring picks the handler whose declared type is the *closest* match in the class hierarchy. `InvalidPinException` → `TransferException` handler, even though `Exception` also matches. The catch-all is used only when nothing more specific fits.
+- **If removed (catch-all only):** Every error, from wrong PIN to bug, would look the same to the user.
+
+### 116. Correct HTTP status codes
+- **Where:** `GlobalExceptionHandler.errorPage()`: `modelAndView.setStatus(status)`; view `error.jsp`
+- **What:** 400 = bad input (`abc` as an id, missing parameter); 403 = logged in but not allowed; 404 = no such page or record; 405 = wrong HTTP method (GET on `/logout`); 500 = our bug. Browsers, monitoring tools and search engines all rely on the status, not on the page text.
+- **If removed (always 200):** A broken page "succeeds": monitoring sees no errors, and search engines index error pages as real content.
+
+### 117. `ErrorResponse`: Spring's own web errors
+- **Where:** `GlobalExceptionHandler.handleAnythingElse()`: `if (ex instanceof ErrorResponse errorResponse)`
+- **What:** Since Spring 6, the framework's web exceptions carry their status: `NoHandlerFoundException` (404, unknown URL; Spring 6.1+ throws it by default instead of a bare `sendError`), `HttpRequestMethodNotSupportedException` (405), `MissingServletRequestParameterException` (400). We reuse that status instead of mapping each one by hand. `TypeMismatchException` (a bad path variable) is handled next to it as a 400.
+- **If removed:** The catch-all would turn a mistyped URL into a "500 Something went wrong", blaming the server for the user's typo.
+
+### 118. Log the details, show a calm message
+- **Where:** `GlobalExceptionHandler.LOG` (`java.util.logging.Logger`), `LOG.log(Level.SEVERE, ..., ex)`
+- **What:** The developer needs the full stack trace (in Tomcat's console and log files); the customer needs "Something went wrong, please try again". A stack trace on screen reveals class names, library versions and SQL to attackers. `java.util.logging` is built into the JDK, so no extra library is needed.
+- **If removed (no logging):** The error page appears but nobody can find out why. If you instead show the stack trace, you leak internals.
+
+### 119. What `@ControllerAdvice` cannot catch
+- **Where:** a known limitation (see README)
+- **What:** The advice only handles exceptions that pass through DispatcherServlet *before* the response is sent: controllers, interceptors, argument binding. An error while a JSP is already writing HTML, or a request that never reaches Spring (e.g. `/payflow/WEB-INF/...`), gets Tomcat's own error page. A `web.xml` `<error-page>` would cover those, but this project uses no web.xml.
+- **If removed:** Not applicable; know the boundary.
+
+### 120. `Cache-Control: no-store` on logged-in pages
+- **Where:** `AuthInterceptor.preHandle()` and the CSV download in `HistoryController`
+- **What:** Tells the browser not to keep a copy of the page. After logout, pressing Back makes a fresh request, which the interceptor redirects to login, instead of showing the cached balance.
+- **If removed:** On a shared computer, the next person presses Back after logout and sees the previous user's balance and history.
+
+## W. Testing
+
+### 121. Testing roles with a fabricated session badge
+- **Where:** `AdminControllerTest.setUp()` and `ErrorHandlingTest.setUp()`: `new SessionUser(999L, "admin", ..., Role.ADMIN)` in a `MockHttpSession`
+- **What:** The interceptors only read the session badge, so a test can "be" an admin without an admin row in H2. The same test file also proves the reverse: alice's real badge gets a 403.
+- **If removed:** Every admin test would first need database setup and a real login, just to reach the page.
+
+### 122. Asserting error pages and redirects
+- **Where:** `ErrorHandlingTest.assertErrorPage()`; `AdminControllerTest.adminCanFlagAndUnflagAndFilterByFlag()`
+- **What:** Checks three things per error: the HTTP status, the view name (`error`), and the status shown on the page. The flag test also checks the exact redirect URL, which proves the filter is kept.
+- **If removed:** A future change could quietly turn 404s into 500s, or lose the filter after flagging, and nobody would notice until users complain.

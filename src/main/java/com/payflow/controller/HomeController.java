@@ -30,6 +30,9 @@ public class HomeController {
      */
     @GetMapping("/dashboard")
     public String dashboard(@SessionAttribute(SessionUser.SESSION_KEY) SessionUser user, Model model) {
+        if (user.isAdmin()) {
+            return "redirect:/admin/transactions"; // the admin's home page; admins have no account
+        }
         accountService.findAccountOfUser(user.getId())
                 .ifPresent(account -> model.addAttribute("account", account));
         model.addAttribute("transactions", historyService.getRecent(user.getId()));

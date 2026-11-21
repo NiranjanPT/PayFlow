@@ -20,6 +20,9 @@ public class AuthInterceptor implements HandlerInterceptor {
         // false = do not create a new session just to check for one
         HttpSession session = request.getSession(false);
         if (session != null && session.getAttribute(SessionUser.SESSION_KEY) != null) {
+            // Pages with account data must not be stored by the browser: otherwise,
+            // after logout, the Back button would show the balance from the cache.
+            response.setHeader("Cache-Control", "no-store");
             return true; // logged in: continue to the controller
         }
         response.sendRedirect(request.getContextPath() + "/login");
