@@ -64,6 +64,10 @@ public class PersistenceConfig {
         jpaProperties.setProperty("hibernate.hbm2ddl.auto", env.getRequiredProperty("hibernate.hbm2ddl.auto"));
         jpaProperties.setProperty("hibernate.show_sql", env.getProperty("hibernate.show_sql", "false"));
         jpaProperties.setProperty("hibernate.format_sql", "true");
+        // Run UPDATEs sorted by primary key. Two opposite transfers (A->B and B->A)
+        // then lock the two account rows in the SAME order, so they cannot
+        // deadlock waiting for each other.
+        jpaProperties.setProperty("hibernate.order_updates", "true");
         factory.setJpaProperties(jpaProperties);
         return factory;
     }

@@ -1,7 +1,10 @@
 package com.payflow.config;
 
 import com.payflow.interceptor.AuthInterceptor;
+import org.springframework.context.MessageSource;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -19,7 +22,20 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @ComponentScan(basePackages = "com.payflow.controller")
 public class WebConfig implements WebMvcConfigurer {
 
-    /** A controller returns "home" -> Spring renders /WEB-INF/views/home.jsp */
+    /**
+     * Error texts for errors Spring creates itself, read from
+     * src/main/resources/messages.properties. The bean MUST be named
+     * "messageSource" (the method name) for Spring to find it.
+     */
+    @Bean
+    public MessageSource messageSource() {
+        ResourceBundleMessageSource messageSource = new ResourceBundleMessageSource();
+        messageSource.setBasename("messages");
+        messageSource.setDefaultEncoding("UTF-8");
+        return messageSource;
+    }
+
+    /** A controller returns "login" -> Spring renders /WEB-INF/views/login.jsp */
     @Override
     public void configureViewResolvers(ViewResolverRegistry registry) {
         registry.jsp("/WEB-INF/views/", ".jsp");

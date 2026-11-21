@@ -42,4 +42,9 @@ public class AccountDaoImpl implements AccountDao {
                 .getResultStream()
                 .findFirst();
     }
+
+    @Override
+    public void flush() {
+        entityManager.flush();
+    }
 }

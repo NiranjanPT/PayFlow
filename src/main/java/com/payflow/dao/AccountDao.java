@@ -13,4 +13,7 @@ public interface AccountDao {
     Optional<Account> findByVpa(String vpa);
 
     Optional<Account> findByUserId(Long userId);
+
+    /** Sends pending changes (the balance UPDATEs) to the database now, not at commit. */
+    void flush();
 }

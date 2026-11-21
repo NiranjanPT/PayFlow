@@ -389,3 +389,148 @@ Browser: POST /payflow/login  (username, password)
 - **Where:** `AuthControllerTest.registerThenLoginThenSeeDashboardThenLogout()`
 - **What:** `result.getFlashMap()` reads flash messages; `getRequest().getSession(false)` gives the `MockHttpSession` holding the badge; `.session(session)` sends it with the next request, just like a browser sending its cookie.
 - **If removed:** You could only test one request at a time, never a whole login journey.
+
+---
+
+# Phase 3: Transfer service, rules, locking, tests
+
+### The journey of one "send money" request
+
+```
+POST /payflow/transfer (payeeVpa, amount, remark, pin)
+  -> AuthInterceptor (logged in?)  -> TransferController.transfer(@Valid TransferForm)
+       typing mistakes?  -> return "transfer" (same page, field errors)
+  -> Spring proxy around TransferService: BEGIN transaction
+  -> TransferService.transfer()
+       load sender + payee (plain reads, no locks)
+       check rules: amount > 0, PIN, not self, payee exists, balance, daily limit
+         rule broken? -> TransactionLogService.recordFailure()   [REQUIRES_NEW: own COMMIT]
+                      -> rethrow -> proxy ROLLS BACK -> GlobalExceptionHandler
+                      -> flash "Payment failed: ..." -> redirect:/transfer
+       sender.debit(); payee.credit()          (only in memory so far)
+       accountDao.flush()  -> UPDATE accounts ... WHERE id=? AND version=?   (x2)
+         0 rows updated?  -> ObjectOptimisticLockingFailureException
+                          -> ROLLBACK -> GlobalExceptionHandler -> "please try again"
+       transactionDao.save() -> INSERT INTO transactions (... 'SUCCESS' ...)
+  -> proxy COMMITS: both balances + the record become permanent together
+  -> flash "Sent ₹... Reference: PF..." -> redirect:/transfer
+```
+
+## M. Transactions and locking
+
+### 65. `@Transactional`: all or nothing
+- **Where:** `TransferService.transfer()`
+- **What:** Spring wraps the bean in a proxy. The proxy starts a transaction before the method, commits if it returns, and rolls back if a `RuntimeException` escapes. The debit, the credit and the SUCCESS record either all happen or none do. Careful: by default *checked* exceptions do NOT cause a rollback (`rollbackFor` changes that); ours are all unchecked.
+- **If removed:** With no transaction at all, Spring's shared `EntityManager` refuses to write ("No EntityManager with actual transaction available"). If instead the work were split into separately committed steps, or a failure were told not to roll back, a crash between the debit and the credit would leave money gone from one account and never arriving in the other. The Phase 3 experiment shows exactly that.
+
+### 66. The proxy and the self-invocation trap
+- **Where:** why `TransactionLogService` is a separate class from `TransferService`
+- **What:** `@Transactional` only works when the call goes *through the proxy*, i.e. comes from another bean. A method calling another method of the same object (`this.recordFailure()`) skips the proxy, so its annotation is silently ignored.
+- **If removed (recordFailure moved into TransferService):** `REQUIRES_NEW` would be ignored, the FAILED record would join the transfer's transaction, and it would be rolled back along with it, so failures would vanish without a trace.
+
+### 67. `Propagation.REQUIRES_NEW`
+- **Where:** `TransactionLogService.recordFailure()`
+- **What:** "Pause the caller's transaction, run me in a brand-new one, commit it, then resume the caller." The FAILED record is committed before the transfer rolls back, so it survives. We pass ids, not entities, because the caller's entities belong to the paused persistence context.
+- **If removed (default `REQUIRED`):** The record joins the transfer's transaction and is rolled back with it, so there's no audit trail of failed attempts.
+- **Watch out:** The new transaction can't see the paused one's uncommitted data, and it waits for any row locks the paused one holds. That's why every rule is checked *before* anything is written (#73), and why tests of this method can't be `@Transactional` (#85).
+
+### 68. `Propagation.REQUIRED` (the default)
+- **Where:** every other `@Transactional` method; e.g. a `@Transactional` test calling `UserService.register()`
+- **What:** "Join the transaction that is already running; start one only if there is none." That's why a test's rollback also undoes the service's work.
+- **If removed:** Not applicable (it's the default); just know the name when asked about propagation types.
+
+### 69. Managed entities and dirty checking
+- **Where:** `TransferService.transfer()`, step 2: `sender.debit(amount); receiver.credit(amount);` with no `save()` call
+- **What:** Entities loaded inside a transaction are *managed*: Hibernate remembers their original state and, at flush/commit, writes an UPDATE for every field that changed.
+- **If removed (entities detached):** Changes to detached objects are just Java changes; nothing is written unless you `merge()` them.
+
+### 70. `flush()`: when SQL actually runs
+- **Where:** `AccountDao.flush()` called in `TransferService.transfer()`; the comment in `TransactionDaoImpl.save()`
+- **What:** Hibernate normally delays UPDATEs until commit. `flush()` sends them now, inside the transaction (still undoable by a rollback). One exception: `persist()` with an `IDENTITY` id INSERTs immediately, because MySQL must hand out the id.
+- **If removed:** The INSERT of the transaction row would run before the balance UPDATEs. On MySQL that lets two concurrent transfers deadlock (#72).
+
+### 71. Optimistic locking in action
+- **Where:** `Account.version` (`@Version`), `accountDao.flush()`, `GlobalExceptionHandler.handleConcurrentUpdate()`; proven by `TransferIntegrationTest.concurrentTransfersFromOneAccountNeverOverdraw()`
+- **What:** Both transfers read version 0. The first `UPDATE ... WHERE version = 0` succeeds and sets version 1. The second matches 0 rows, so Hibernate throws `ObjectOptimisticLockingFailureException`, the transfer rolls back, and the user sees "please try again". *Optimistic* = assume conflicts are rare, detect them, retry. *Pessimistic* = lock the row when reading (`SELECT ... FOR UPDATE`, JPA `LockModeType.PESSIMISTIC_WRITE`) so others wait. That's safer for "hot" rows like a busy merchant's account, at the cost of waiting.
+- **If removed:** Both transfers succeed from the same stale balance (a "lost update"). The payees receive 12,000 while the payer is debited only 6,000: money is created out of nothing.
+
+### 72. Deadlocks and lock ordering
+- **Where:** `PersistenceConfig`: `hibernate.order_updates=true`; `TransferService`: UPDATEs (flush) before INSERT
+- **What:** A deadlock is two transactions each holding a lock the other needs. MySQL kills one of them. We avoid the two common causes: (1) A→B and B→A locking rows in opposite order, fixed by sorting UPDATEs by id; (2) the INSERT's foreign-key check taking a shared lock that both transactions then try to upgrade, fixed by doing the UPDATEs first. Any deadlock that still happens is a `ConcurrencyFailureException`, handled as "please try again".
+- **If removed:** Simultaneous opposite payments could fail with "Deadlock found when trying to get lock" (MySQL error 1213).
+
+### 73. Validate first, change later
+- **Where:** `TransferService.transfer()`: the `try` block checks every rule before `debit`/`credit`
+- **What:** All rule checks are pure reads, and InnoDB's plain reads take no row locks. So when a rule fails, the paused transaction holds no locks, and `recordFailure` (#67) can write freely.
+- **If removed (debit first, check later):** The paused transaction would hold a lock on the sender's row, and the `REQUIRES_NEW` insert, which needs that row for its foreign-key check, would wait for a transaction that's waiting for it: the request hangs for MySQL's 50-second lock timeout.
+
+## N. Business rules and design
+
+### 74. Custom exception hierarchy
+- **Where:** `exception/TransferException` (abstract parent) and `InsufficientBalanceException`, `InvalidPinException`, `DailyLimitExceededException`, `PayeeNotFoundException`, `SelfTransferException`, `InvalidAmountException`
+- **What:** Each broken rule has a named type, which tests can assert on and which documents the rules. A shared parent lets one `catch` and one `@ExceptionHandler` deal with all of them. The message doubles as the user message and the saved `failure_reason`.
+- **If removed (one generic exception):** Tests can't tell "wrong PIN" from "no money", and the code loses its self-documenting rule names.
+
+### 75. Defence in depth
+- **Where:** `TransferForm` (`@DecimalMin`, `@Digits`), `TransferService` (re-checks `amount > 0`), `schema.sql` (`CHECK (balance >= 0)`), `@Version`
+- **What:** Several independent layers each stop bad money movements: the form catches typos, the service enforces rules even if called from elsewhere, and the database refuses negative balances even if the Java has a bug.
+- **If removed (form only):** Any other caller of the service (a future REST API, a batch job) would skip the rules entirely.
+
+### 76. Aggregate JPQL for the daily limit
+- **Where:** `TransactionDaoImpl.sumSentByUserSince()`
+- **What:** `SELECT COALESCE(SUM(t.amount), 0) ... WHERE t.fromAccount.user.id = :userId AND t.status = :status AND t.createdAt >= :since`. The path `t.fromAccount.user.id` makes Hibernate add the JOIN for us. `COALESCE` turns "no rows" (NULL) into 0. Only SUCCESS counts, so failed attempts don't use up the limit.
+- **If removed (load all of today's transactions and add them up in Java):** Same answer, but it transfers every row over the network; the database can sum far faster.
+
+### 77. BigDecimal arithmetic
+- **Where:** `Account.debit()` / `credit()`, `TransferService` (`signum()`, `compareTo()`, `add()`, `subtract()`, `max()`), `TransferController` (`setScale(2)`)
+- **What:** `BigDecimal` is immutable: `subtract` returns a NEW value, so `balance = balance.subtract(x)`. `signum()` gives -1/0/1 for the sign. `setScale(2)` pads `1500` to `1500.00`.
+- **If removed (`balance.subtract(amount);` without assigning):** The result is thrown away and the balance never changes. It's a classic bug, and it compiles fine.
+
+### 78. Unique reference id
+- **Where:** `ReferenceIdGenerator.next()`; `UNIQUE` constraint on `transactions.reference_id`
+- **What:** `"PF"` + 16 random hex characters from a UUID: about 18 quintillion possibilities, safe to generate on many servers without coordination. The unique constraint is the final guarantee.
+- **If removed (using the database id as the reference):** It reveals how many transactions exist and lets people guess other customers' references.
+
+## O. Web layer
+
+### 79. `@ControllerAdvice` + `@ExceptionHandler`
+- **Where:** `controller/GlobalExceptionHandler.java`
+- **What:** A class that "advises" every controller. When a controller method throws, Spring looks for a matching `@ExceptionHandler` here (the most specific type wins) and lets it build the response. Ours add a flash message through `RedirectAttributes` and redirect, keeping Post/Redirect/Get even on failure.
+- **If removed:** An exception escaping the controller becomes Tomcat's 500 error page with a stack trace, or every controller needs its own try/catch.
+
+### 80. `MessageSource` and `typeMismatch`
+- **Where:** `WebConfig.messageSource()`, `src/main/resources/messages.properties`
+- **What:** When "abc" can't be converted to `BigDecimal`, Spring creates a field error with codes like `typeMismatch.amount` and `typeMismatch`, and looks them up in the `MessageSource`. The bean must be named `messageSource`.
+- **If removed:** The user sees Spring's raw text: "Failed to convert property value of type 'java.lang.String' to required type 'java.math.BigDecimal'...".
+
+### 81. Double-submit prevention
+- **Where:** the `<script>` at the bottom of `transfer.jsp`
+- **What:** Disables the Send button after the first click. Post/Redirect/Get already protects against refresh; this protects against impatient double-clicks. Real payment systems also send an *idempotency key* (a unique token per payment form) so the server can ignore a repeated request.
+- **If removed:** A double-click sends two POSTs, which means two separate payments.
+
+## P. Testing
+
+### 82. Unit test vs integration test
+- **Where:** `TransferServiceTest` (unit) vs `TransferIntegrationTest` and `TransferControllerTest` (integration)
+- **What:** A unit test checks one class alone, with fakes for everything around it: milliseconds, no database. An integration test runs the real pieces together (Spring, Hibernate, H2, transactions): slower, but it proves things like rollback and locking that a unit test can't.
+- **If removed (unit tests only):** Rollback, REQUIRES_NEW and @Version are never actually tested, and they're the parts most likely to be wrong.
+
+### 83. Mockito
+- **Where:** `TransferServiceTest`: `@ExtendWith(MockitoExtension.class)`, `@Mock`, `when(...).thenReturn(...)`, `verify(...)`, `never()`, `ArgumentCaptor`, `any()` / `eq()` / `contains()`
+- **What:** `@Mock` creates a fake object whose methods return defaults (null, 0, empty `Optional`) until stubbed with `when`. `verify` asserts a method *was* (or with `never()`, wasn't) called. `ArgumentCaptor` grabs the argument for closer checks. Mockito's strict mode fails a test that stubs something it never uses, which keeps tests honest.
+- **If removed:** Testing the rules would need a database, users and accounts for every case: slow and fragile.
+
+### 84. Mockito as a Java agent (build configuration)
+- **Where:** `pom.xml`: `maven-dependency-plugin` (`properties` goal) and surefire `<argLine>-javaagent:${org.mockito:mockito-core:jar} -Xshare:off</argLine>`
+- **What:** Mockito changes classes at runtime using a Java agent. Newer JDKs warn when an agent attaches itself mid-run, so we load it at JVM start, as Mockito's documentation recommends.
+- **If removed:** Tests still pass today but print warnings, and future JDKs may refuse the self-attach entirely.
+
+### 85. Non-transactional integration tests with cleanup
+- **Where:** `TransferIntegrationTest`, `TransferControllerTest` (`@AfterEach cleanUp()` with `JdbcTemplate`)
+- **What:** These tests need real commits: separate threads and the `REQUIRES_NEW` record can't see a test transaction's uncommitted users. So they commit for real and delete the rows afterwards.
+- **If removed (`@Transactional` on the class):** `recordFailure` can't see the uncommitted accounts, and the concurrent threads can't see the test's data. Tests fail for reasons unrelated to the code.
+
+### 86. Concurrency testing
+- **Where:** `TransferIntegrationTest.concurrentTransfersFromOneAccountNeverOverdraw()`: `ExecutorService`, `CountDownLatch`, `Future`, `@RepeatedTest(5)`
+- **What:** Two threads wait at a latch (`startSignal`) and are released together, so both read the balance before either writes. The test asserts what must ALWAYS be true (one success, balance never below zero, total money unchanged), whichever thread wins. It's repeated because timing varies; the printed output showed a real `@Version` collision in every round.
+- **If removed:** "Two payments at once" would only ever be tested by luck in production.

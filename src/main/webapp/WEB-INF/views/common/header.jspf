@@ -17,6 +17,9 @@
         <a class="navbar-brand fw-semibold" href="<c:url value='/dashboard'/>">PayFlow</a>
         <c:if test="${not empty sessionScope.loggedInUser}">
             <div class="d-flex align-items-center gap-3">
+                <c:if test="${not sessionScope.loggedInUser.admin}">
+                    <a class="link-light small" href="<c:url value='/transfer'/>">Send money</a>
+                </c:if>
                 <span class="text-white small">
                     <c:out value="${sessionScope.loggedInUser.fullName}"/>
                     <c:if test="${sessionScope.loggedInUser.admin}">(Admin)</c:if>

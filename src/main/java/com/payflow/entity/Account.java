@@ -85,4 +85,14 @@ public class Account {
     public Long getVersion() {
         return version;
     }
+
+    /** Takes money out. The caller (TransferService) checks the balance first. */
+    public void debit(BigDecimal amount) {
+        this.balance = this.balance.subtract(amount);
+    }
+
+    /** Puts money in. */
+    public void credit(BigDecimal amount) {
+        this.balance = this.balance.add(amount);
+    }
 }

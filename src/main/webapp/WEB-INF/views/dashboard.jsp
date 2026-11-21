@@ -15,9 +15,10 @@
                 <p class="text-muted mb-1">Your VPA</p>
                 <p class="fs-5 fw-semibold"><c:out value="${account.vpa}"/></p>
                 <p class="text-muted mb-1">Available balance</p>
-                <p class="fs-3 fw-bold mb-0">
+                <p class="fs-3 fw-bold">
                     &#8377;<fmt:formatNumber value="${account.balance}" minFractionDigits="2" maxFractionDigits="2"/>
                 </p>
+                <a class="btn btn-primary" href="<c:url value='/transfer'/>">Send money</a>
             </div>
         </div>
     </c:when>
