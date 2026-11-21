@@ -1,8 +1,13 @@
 package com.payflow.config;
 
 import jakarta.servlet.Filter;
+import jakarta.servlet.ServletContext;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.SessionTrackingMode;
 import org.springframework.web.filter.CharacterEncodingFilter;
 import org.springframework.web.servlet.support.AbstractAnnotationConfigDispatcherServletInitializer;
+
+import java.util.EnumSet;
 
 /**
  * Replaces web.xml. Tomcat finds this class automatically at startup
@@ -28,6 +33,14 @@ public class WebAppInitializer extends AbstractAnnotationConfigDispatcherServlet
         // "/" makes DispatcherServlet the default servlet: it receives every
         // request except *.jsp, which Tomcat's own JSP servlet still handles.
         return new String[] { "/" };
+    }
+
+    @Override
+    public void onStartup(ServletContext servletContext) throws ServletException {
+        super.onStartup(servletContext); // registers DispatcherServlet, filters, contexts
+        // Keep the session id in a cookie only, never in the URL (";jsessionid=..."),
+        // where it would leak through browser history, server logs and the Referer header.
+        servletContext.setSessionTrackingModes(EnumSet.of(SessionTrackingMode.COOKIE));
     }
 
     @Override

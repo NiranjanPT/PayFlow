@@ -12,3 +12,5 @@ db.pool.max-size=10
 hibernate.hbm2ddl.auto=validate
 # true = print every SQL statement Hibernate runs (handy while learning)
 hibernate.show_sql=false
+
+

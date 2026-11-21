@@ -1,0 +1,40 @@
+<%-- Shared top of every page. Pages include it with
+         <%@ include file="/WEB-INF/views/common/header.jspf" %>
+     which pastes this text into the page before it is compiled (a static include).
+     The including page sets ${pageTitle} and declares the "c" taglib first. --%>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title><c:out value="${pageTitle}"/> | PayFlow</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="<c:url value='/static/css/payflow.css'/>">
+</head>
+<body class="bg-light">
+<nav class="navbar navbar-dark bg-primary mb-4">
+    <div class="container">
+        <a class="navbar-brand fw-semibold" href="<c:url value='/dashboard'/>">PayFlow</a>
+        <c:if test="${not empty sessionScope.loggedInUser}">
+            <div class="d-flex align-items-center gap-3">
+                <span class="text-white small">
+                    <c:out value="${sessionScope.loggedInUser.fullName}"/>
+                    <c:if test="${sessionScope.loggedInUser.admin}">(Admin)</c:if>
+                </span>
+                <%-- Logout is a POST form, not a link --%>
+                <form method="post" action="<c:url value='/logout'/>" class="m-0">
+                    <button type="submit" class="btn btn-sm btn-outline-light">Log out</button>
+                </form>
+            </div>
+        </c:if>
+    </div>
+</nav>
+<main class="container pb-5">
+    <%-- Flash messages: set with redirectAttributes.addFlashAttribute(...) before a
+         redirect, shown once on the next page, then gone. --%>
+    <c:if test="${not empty success}">
+        <div class="alert alert-success"><c:out value="${success}"/></div>
+    </c:if>
+    <c:if test="${not empty error}">
+        <div class="alert alert-danger"><c:out value="${error}"/></div>
+    </c:if>

@@ -100,7 +100,29 @@
             <version>3.0.1</version>
         </dependency>
 
+        <!-- Bean Validation (@NotBlank, @Size, @Email...) for form objects -->
+        <dependency>
+            <groupId>org.hibernate.validator</groupId>
+            <artifactId>hibernate-validator</artifactId>
+            <version>8.0.6.Final</version>
+        </dependency>
+        <!-- Only the BCrypt password hasher, NOT full Spring Security -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+            <version>6.5.11</version>
+        </dependency>
+
         <!-- ===== Test dependencies ===== -->
+        <!-- Hibernate Validator needs an Expression Language implementation to
+             build its error messages. Tomcat provides one at runtime; tests run
+             without Tomcat, so they need their own copy. -->
+        <dependency>
+            <groupId>org.glassfish.expressly</groupId>
+            <artifactId>expressly</artifactId>
+            <version>5.0.0</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
