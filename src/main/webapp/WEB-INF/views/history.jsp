@@ -22,7 +22,7 @@
     </div>
     <div class="col-sm-4 col-md-6 d-flex gap-2">
         <button type="submit" class="btn btn-primary">Apply</button>
-        <c:if test="${not empty page}">
+        <c:if test="${not empty page and page.totalElements le maxExportRows}">
             <%-- c:param URL-encodes each value --%>
             <c:url var="csvUrl" value="/history/export">
                 <c:param name="from" value="${filter.from}"/>
@@ -32,6 +32,10 @@
         </c:if>
     </div>
 </form:form>
+
+<c:if test="${not empty page and page.totalElements gt maxExportRows}">
+    <p class="form-text">Choose a shorter date range to download up to <fmt:formatNumber value="${maxExportRows}"/> transactions.</p>
+</c:if>
 
 <c:if test="${not empty page}">
     <div class="card shadow-sm">

@@ -33,6 +33,7 @@
                 </span>
                 <%-- Logout is a POST form, not a link --%>
                 <form method="post" action="<c:url value='/logout'/>" class="m-0">
+                    <%@ include file="/WEB-INF/views/common/csrf.jspf" %>
                     <button type="submit" class="btn btn-sm btn-outline-light">Log out</button>
                 </form>
             </div>

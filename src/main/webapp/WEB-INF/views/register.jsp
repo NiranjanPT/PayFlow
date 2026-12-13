@@ -11,6 +11,7 @@
 
         <c:url var="registerUrl" value="/register"/>
         <form:form modelAttribute="registrationForm" action="${registerUrl}" method="post">
+            <%@ include file="/WEB-INF/views/common/csrf.jspf" %>
             <div class="mb-3">
                 <form:label path="username" cssClass="form-label">Username</form:label>
                 <form:input path="username" cssClass="form-control" cssErrorClass="form-control is-invalid"

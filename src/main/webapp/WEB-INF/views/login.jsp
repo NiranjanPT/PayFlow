@@ -12,6 +12,7 @@
         <%-- form:form binds to the "loginForm" model attribute; each form:input
              fills itself from that object and form:errors shows its messages. --%>
         <form:form modelAttribute="loginForm" action="${loginUrl}" method="post">
+            <%@ include file="/WEB-INF/views/common/csrf.jspf" %>
             <div class="mb-3">
                 <form:label path="username" cssClass="form-label">Username</form:label>
                 <form:input path="username" cssClass="form-control" cssErrorClass="form-control is-invalid"

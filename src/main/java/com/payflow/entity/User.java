@@ -10,25 +10,32 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "users")
+@Table(name = "users", uniqueConstraints = {
+        @UniqueConstraint(name = User.USERNAME_UNIQUE_KEY, columnNames = "username"),
+        @UniqueConstraint(name = User.EMAIL_UNIQUE_KEY, columnNames = "email")
+})
 public class User {
+
+    public static final String USERNAME_UNIQUE_KEY = "uk_users_username";
+    public static final String EMAIL_UNIQUE_KEY = "uk_users_email";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY) // MySQL AUTO_INCREMENT
     private Long id;
 
-    @Column(name = "username", nullable = false, unique = true, length = 20)
+    @Column(name = "username", nullable = false, length = 20)
     private String username;
 
     @Column(name = "full_name", nullable = false, length = 100)
     private String fullName;
 
-    @Column(name = "email", nullable = false, unique = true, length = 100)
+    @Column(name = "email", nullable = false, length = 100)
     private String email;
 
     @Column(name = "password_hash", nullable = false, length = 60)

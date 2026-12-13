@@ -2,6 +2,7 @@
 target/
 
 # Real database credentials: never commit. Copy db.properties.example instead.
+/db.properties
 src/main/resources/db.properties
 
 # IDE files

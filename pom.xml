@@ -152,6 +152,14 @@
     <build>
         <!-- payflow.war -> deployed at http://localhost:8080/payflow -->
         <finalName>payflow</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <excludes>
+                    <exclude>db.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -188,6 +196,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-war-plugin</artifactId>
                 <version>3.5.1</version>
+                <configuration>
+                    <!-- Also exclude stale copies left in target by an earlier build. -->
+                    <packagingExcludes>WEB-INF/classes/db.properties</packagingExcludes>
+                </configuration>
             </plugin>
 
             <!-- Development only: "mvn package cargo:run" starts your installed
@@ -202,6 +214,9 @@
                         <containerId>tomcat10x</containerId>
                         <type>installed</type>
                         <home>${env.CATALINA_HOME}</home>
+                        <systemProperties>
+                            <payflow.project-dir>${project.basedir}</payflow.project-dir>
+                        </systemProperties>
                     </container>
                     <configuration>
                         <type>standalone</type>

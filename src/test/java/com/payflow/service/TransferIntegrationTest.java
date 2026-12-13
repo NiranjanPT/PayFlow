@@ -1,10 +1,11 @@
 package com.payflow.service;
 
-import com.payflow.config.RootConfig;
-import com.payflow.config.WebConfig;
+import com.payflow.PayFlowIntegrationTest;
 import com.payflow.entity.Account;
+import com.payflow.entity.Transaction;
 import com.payflow.exception.InsufficientBalanceException;
 import com.payflow.exception.InvalidPinException;
+import com.payflow.exception.PaymentRequestConflictException;
 import com.payflow.form.RegistrationForm;
 import com.payflow.form.TransferForm;
 import org.junit.jupiter.api.AfterEach;
@@ -15,13 +16,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -30,18 +31,15 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * INTEGRATION tests on H2 with real Spring transactions.
- *
- * Deliberately NOT @Transactional: these tests need real COMMITS (the
- * REQUIRES_NEW record, two threads each with their own transaction), so the
- * test cannot wrap everything in one rolled-back transaction. Instead,
- * cleanUp() empties the tables after each test.
+ * Uses real Spring transactions for completed transfers, rollbacks, and
+ * separate audit commits. cleanUp() empties the tables after each test.
  */
-@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })
+@PayFlowIntegrationTest
 class TransferIntegrationTest {
 
     @Autowired
@@ -93,10 +91,74 @@ class TransferIntegrationTest {
         assertEquals(0, new BigDecimal("10000.00").compareTo(balanceOf("alice@payflow")));
         assertEquals(0, new BigDecimal("10000.00").compareTo(balanceOf("bob@payflow")));
         assertEquals(0, countTransactions("SUCCESS"));
-        // ...but the FAILED record, written with REQUIRES_NEW, was committed separately
+        // The FAILED record was written separately after the transfer rolled back
         Map<String, Object> failed = jdbc.queryForMap(
                 "SELECT status, failure_reason FROM transactions WHERE status = 'FAILED'");
         assertEquals("Incorrect transaction PIN", failed.get("failure_reason"));
+    }
+
+    @Test
+    void completedRequestRejectsAChangedPaymentAmount() {
+        Long aliceId = register("alice");
+        register("bob");
+        TransferForm payment = form("bob@payflow", "6000.00", "1234");
+        payment.setRequestKey(UUID.randomUUID());
+        String originalReference = transferService.transfer(aliceId, payment).getReferenceId();
+
+        payment.setAmount(new BigDecimal("6000"));
+        assertEquals(originalReference, transferService.transfer(aliceId, payment).getReferenceId());
+        payment.setAmount(new BigDecimal("100.00"));
+        assertThrows(PaymentRequestConflictException.class, () -> transferService.transfer(aliceId, payment));
+
+        assertEquals(new BigDecimal("4000.00"), balanceOf("alice@payflow"));
+        assertEquals(new BigDecimal("16000.00"), balanceOf("bob@payflow"));
+        assertEquals(1, countTransactions("SUCCESS"));
+    }
+
+    @Test
+    void requestKeysAreScopedToTheSendingAccount() {
+        Long aliceId = register("alice");
+        Long bobId = register("bob");
+        register("charlie");
+        TransferForm payment = form("charlie@payflow", "100.00", "1234");
+        payment.setRequestKey(UUID.randomUUID());
+
+        String aliceReference = transferService.transfer(aliceId, payment).getReferenceId();
+        String bobReference = transferService.transfer(bobId, payment).getReferenceId();
+
+        assertNotEquals(aliceReference, bobReference);
+        assertEquals(2, countTransactions("SUCCESS"));
+        assertEquals(new BigDecimal("10200.00"), balanceOf("charlie@payflow"));
+    }
+
+    @Test
+    void concurrentSubmissionsOfTheSameRequestReturnOnePayment() throws Exception {
+        Long aliceId = register("alice");
+        register("bob");
+        UUID key = UUID.randomUUID();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<Transaction> submit = () -> {
+            TransferForm payment = form("bob@payflow", "6000.00", "1234");
+            payment.setRequestKey(key);
+            ready.countDown();
+            assertTrue(start.await(10, TimeUnit.SECONDS));
+            return transferService.transfer(aliceId, payment);
+        };
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<Transaction> first = pool.submit(submit);
+            Future<Transaction> second = pool.submit(submit);
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            assertEquals(first.get(30, TimeUnit.SECONDS).getReferenceId(),
+                    second.get(30, TimeUnit.SECONDS).getReferenceId());
+        }
+
+        assertEquals(1, countTransactions("SUCCESS"));
+        assertEquals(0, countTransactions("FAILED"));
+        assertEquals(new BigDecimal("4000.00"), balanceOf("alice@payflow"));
     }
 
     /**

@@ -54,6 +54,20 @@ public class TransactionDaoImpl implements TransactionDao {
     }
 
     @Override
+    public Optional<Transaction> findSuccessfulByRequestKey(Long senderAccountId, String requestKey) {
+        return entityManager.createQuery(
+                        "SELECT t FROM Transaction t JOIN FETCH t.toAccount "
+                                + "WHERE t.fromAccount.id = :senderId AND t.requestKey = :requestKey "
+                                + "AND t.status = :status", Transaction.class)
+                .setParameter("senderId", senderAccountId)
+                .setParameter("requestKey", requestKey)
+                .setParameter("status", TransactionStatus.SUCCESS)
+                .getResultList()
+                .stream()
+                .findFirst();
+    }
+
+    @Override
     public BigDecimal sumSentByUserSince(Long userId, LocalDateTime since) {
         // COALESCE turns "no rows" (SUM = NULL) into 0.
         // t.fromAccount.user.id walks the relationships: Hibernate adds the join.

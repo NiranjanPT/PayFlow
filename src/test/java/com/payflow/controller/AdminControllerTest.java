@@ -1,7 +1,6 @@
 package com.payflow.controller;
 
-import com.payflow.config.RootConfig;
-import com.payflow.config.WebConfig;
+import com.payflow.PayFlowIntegrationTest;
 import com.payflow.dto.DailyTotal;
 import com.payflow.dto.PageResult;
 import com.payflow.dto.SessionUser;
@@ -18,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
-import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,13 +28,14 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
+import static com.payflow.support.CsrfRequests.withCsrf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
-@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })
+@PayFlowIntegrationTest
 class AdminControllerTest {
 
     @Autowired
@@ -108,7 +107,7 @@ class AdminControllerTest {
         Long id = jdbc.queryForObject("SELECT id FROM transactions WHERE amount = 300.00", Long.class);
         String today = LocalDate.now().toString();
 
-        MvcResult flagged = mockMvc.perform(post("/admin/transactions/" + id + "/flag").session(adminSession)
+        MvcResult flagged = mockMvc.perform(post("/admin/transactions/" + id + "/flag").session(adminSession).with(withCsrf())
                         .param("flagged", "true")
                         .param("from", today).param("to", today).param("page", "0"))
                 .andReturn();
@@ -127,13 +126,14 @@ class AdminControllerTest {
         assertEquals(id, ((TransactionView) page.getContent().get(0)).getId());
 
         // Unflag
-        mockMvc.perform(post("/admin/transactions/" + id + "/flag").session(adminSession).param("flagged", "false"));
+        mockMvc.perform(post("/admin/transactions/" + id + "/flag").session(adminSession)
+                .with(withCsrf()).param("flagged", "false"));
         assertEquals(Boolean.FALSE, jdbc.queryForObject("SELECT flagged FROM transactions WHERE id = ?", Boolean.class, id));
     }
 
     @Test
     void flaggingAnUnknownTransactionGivesA404Page() throws Exception {
-        MvcResult result = mockMvc.perform(post("/admin/transactions/999999/flag").session(adminSession)
+        MvcResult result = mockMvc.perform(post("/admin/transactions/999999/flag").session(adminSession).with(withCsrf())
                 .param("flagged", "true")).andReturn();
 
         assertEquals(404, result.getResponse().getStatus());

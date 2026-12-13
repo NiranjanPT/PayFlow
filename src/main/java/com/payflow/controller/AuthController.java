@@ -5,6 +5,8 @@ import com.payflow.entity.Account;
 import com.payflow.exception.RegistrationException;
 import com.payflow.form.LoginForm;
 import com.payflow.form.RegistrationForm;
+import com.payflow.interceptor.CsrfInterceptor;
+import com.payflow.security.CredentialAttemptLimiter;
 import com.payflow.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -32,9 +34,11 @@ import java.util.Optional;
 public class AuthController {
 
     private final UserService userService;
+    private final CredentialAttemptLimiter credentialAttemptLimiter;
 
-    public AuthController(UserService userService) {
+    public AuthController(UserService userService, CredentialAttemptLimiter credentialAttemptLimiter) {
         this.userService = userService;
+        this.credentialAttemptLimiter = credentialAttemptLimiter;
     }
 
     // ---------- Register ----------
@@ -67,7 +71,7 @@ public class AuthController {
                     "Registration successful! Your VPA is " + account.getVpa() + ". Please log in.");
             return "redirect:/login";
         } catch (RegistrationException e) {
-            bindingResult.rejectValue(e.getField(), "duplicate", e.getMessage());
+            bindingResult.rejectValue(e.getField(), "registration", e.getMessage());
             return "register";
         }
     }
@@ -92,7 +96,8 @@ public class AuthController {
             return "login";
         }
 
-        Optional<SessionUser> user = userService.login(form.getUsername(), form.getPassword());
+        Optional<SessionUser> user = credentialAttemptLimiter.verifyLogin(request.getRemoteAddr(),
+                () -> userService.login(form.getUsername(), form.getPassword()));
         if (user.isEmpty()) {
             // Same message for "no such user" and "wrong password", so nobody can
             // use this page to find out which usernames exist.
@@ -105,13 +110,16 @@ public class AuthController {
         // reuse it afterwards.
         request.getSession(true);
         request.changeSessionId();
+        // The session keeps its attributes, so also replace the CSRF token
+        // that was handed out before login.
+        CsrfInterceptor.rotateToken(request.getSession());
         request.getSession().setAttribute(SessionUser.SESSION_KEY, user.get());
         return "redirect:/dashboard";
     }
 
     // ---------- Logout ----------
 
-    /** POST, not GET: a link or image on another site cannot log you out. */
+    /** A CSRF-protected POST invalidates the authenticated session. */
     @PostMapping("/logout")
     public String logout(HttpSession session, RedirectAttributes redirectAttributes) {
         session.invalidate(); // throws away the badge and everything else in the session

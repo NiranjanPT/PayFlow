@@ -1,7 +1,6 @@
 package com.payflow.service;
 
-import com.payflow.config.RootConfig;
-import com.payflow.config.WebConfig;
+import com.payflow.PayFlowIntegrationTest;
 import com.payflow.dto.PageResult;
 import com.payflow.dto.TransactionView;
 import com.payflow.entity.Account;
@@ -14,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 
 import javax.sql.DataSource;
 import java.io.StringWriter;
@@ -31,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * History queries on H2 with real, committed transfers (including FAILED ones,
  * which are written by REQUIRES_NEW), so this class is not @Transactional.
  */
-@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })
+@PayFlowIntegrationTest
 class HistoryServiceTest {
 
     @Autowired

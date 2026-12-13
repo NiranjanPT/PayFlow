@@ -1,19 +1,18 @@
 package com.payflow.controller;
 
-import com.payflow.config.RootConfig;
-import com.payflow.config.WebConfig;
+import com.payflow.PayFlowIntegrationTest;
 import com.payflow.dto.SessionUser;
 import com.payflow.entity.Role;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpSession;
-import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import static com.payflow.support.CsrfRequests.withCsrf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -22,7 +21,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * Every kind of error ends on the same friendly error page, with the correct
  * HTTP status code (not 200, and never a stack trace).
  */
-@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })
+@PayFlowIntegrationTest
 class ErrorHandlingTest {
 
     @Autowired
@@ -52,13 +51,14 @@ class ErrorHandlingTest {
     @Test
     void nonNumericIdGivesA400Page() throws Exception {
         assertErrorPage(mockMvc.perform(post("/admin/transactions/abc/flag").session(adminSession)
-                .param("flagged", "true")).andReturn(), 400);
+                .with(withCsrf()).param("flagged", "true")).andReturn(), 400);
     }
 
     @Test
     void missingRequiredParameterGivesA400Page() throws Exception {
         // "flagged" is a required @RequestParam
-        assertErrorPage(mockMvc.perform(post("/admin/transactions/1/flag").session(adminSession)).andReturn(), 400);
+        assertErrorPage(mockMvc.perform(post("/admin/transactions/1/flag").session(adminSession)
+                .with(withCsrf())).andReturn(), 400);
     }
 
     private void assertErrorPage(MvcResult result, int expectedStatus) {

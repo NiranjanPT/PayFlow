@@ -1,5 +1,6 @@
 package com.payflow.config;
 
+import com.payflow.security.CredentialAttemptLimiter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
@@ -23,5 +24,10 @@ public class RootConfig {
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    public CredentialAttemptLimiter credentialAttemptLimiter() {
+        return new CredentialAttemptLimiter();
     }
 }

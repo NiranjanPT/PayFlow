@@ -5,6 +5,7 @@ import com.payflow.dao.TransactionDao;
 import com.payflow.dto.PageResult;
 import com.payflow.dto.TransactionView;
 import com.payflow.entity.Account;
+import com.payflow.exception.HistoryExportLimitException;
 import com.payflow.util.CsvUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,19 +68,19 @@ public class HistoryService {
         return new PageResult<>(rows, safePage, PAGE_SIZE, total);
     }
 
-    /** Writes the whole filtered history (not just one page) as CSV. */
+    /** Writes the entire result when it fits the export limit. */
     @Transactional(readOnly = true)
     public void writeCsv(Long userId, LocalDate from, LocalDate to, Writer out) throws IOException {
+        Optional<Account> account = accountDao.findByUserId(userId);
+        List<TransactionView> rows = account.map(value -> transactionDao.findHistory(value.getId(),
+                from.atStartOfDay(), to.plusDays(1).atStartOfDay(), 0, MAX_EXPORT_ROWS + 1)).orElse(List.of());
+        if (rows.size() > MAX_EXPORT_ROWS) {
+            throw new HistoryExportLimitException(MAX_EXPORT_ROWS);
+        }
+
         out.write("Date,Reference ID,Type,From VPA,To VPA,Amount,Status,Remark,Failure reason\r\n");
 
-        Optional<Account> account = accountDao.findByUserId(userId);
-        if (account.isEmpty()) {
-            return;
-        }
-        String myVpa = account.get().getVpa();
-        List<TransactionView> rows = transactionDao.findHistory(account.get().getId(),
-                from.atStartOfDay(), to.plusDays(1).atStartOfDay(), 0, MAX_EXPORT_ROWS);
-
+        String myVpa = account.map(Account::getVpa).orElse(null);
         for (TransactionView row : rows) {
             String line = String.join(",",
                     row.getCreatedAt().format(CSV_DATE),

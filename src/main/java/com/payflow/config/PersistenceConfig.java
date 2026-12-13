@@ -20,14 +20,23 @@ import java.util.Properties;
 /**
  * Database wiring: connection pool -> Hibernate (JPA) -> transaction manager.
  *
- * Values come from db.properties on the classpath. In the real app that is
- * src/main/resources/db.properties (MySQL, git-ignored). During tests,
- * src/test/resources/db.properties (H2) comes first on the classpath, so the
- * same code talks to H2 instead.
+ * db.properties is NOT packaged into the WAR (it holds the password). The
+ * settings are looked up here, the LATER file winning when a key is in several:
+ *   1. %CATALINA_BASE%\conf\payflow-db.properties  (standalone Tomcat)
+ *   2. src/main/resources/db.properties of the project (mvn cargo:run)
+ *   3. db.properties in the project folder            (mvn cargo:run)
+ * Setting PAYFLOW_CONFIG to a file's full path replaces 2 and 3 with that file.
+ * Environment variables (DB_URL, DB_USERNAME, DB_PASSWORD) beat all files.
+ * Cargo passes the project folder as the system property payflow.project-dir
+ * (see pom.xml). Tests use payflow-test.properties instead.
  */
 @Configuration
 @EnableTransactionManagement
-@PropertySource("classpath:db.properties")
+@PropertySource(value = {
+        "file:${catalina.base:.}/conf/payflow-db.properties",
+        "file:${payflow.config:${payflow.project-dir:.}/src/main/resources/db.properties}",
+        "file:${payflow.config:${payflow.project-dir:.}/db.properties}"
+}, ignoreResourceNotFound = true)
 public class PersistenceConfig {
 
     private final Environment env;
@@ -39,12 +48,22 @@ public class PersistenceConfig {
     /** A pool of ready-made database connections, reused across requests. */
     @Bean
     public DataSource dataSource() {
+        if (!env.containsProperty("db.url")) {
+            // Without this, Spring only says "Required key 'db.url' not found",
+            // and every page of the app returns 404.
+            throw new IllegalStateException("PayFlow found no database settings (db.url). Looked in: "
+                    + "environment variable DB_URL; "
+                    + env.resolvePlaceholders("${catalina.base:.}/conf/payflow-db.properties") + "; "
+                    + env.resolvePlaceholders("${payflow.config:${payflow.project-dir:.}/src/main/resources/db.properties}") + "; "
+                    + env.resolvePlaceholders("${payflow.config:${payflow.project-dir:.}/db.properties}")
+                    + ". Copy src/main/resources/db.properties.example to one of these files (see README step 4).");
+        }
         HikariConfig config = new HikariConfig();
         config.setPoolName("PayFlowPool");
-        config.setDriverClassName(env.getRequiredProperty("db.driver"));
+        config.setDriverClassName(env.getProperty("db.driver", "com.mysql.cj.jdbc.Driver"));
         config.setJdbcUrl(env.getRequiredProperty("db.url"));
         config.setUsername(env.getRequiredProperty("db.username"));
-        config.setPassword(env.getProperty("db.password", ""));
+        config.setPassword(env.getRequiredProperty("db.password"));
         config.setMaximumPoolSize(env.getProperty("db.pool.max-size", Integer.class, 10));
         // Spring calls close() on this bean at shutdown, which closes the pool.
         return new HikariDataSource(config);
@@ -61,7 +80,7 @@ public class PersistenceConfig {
         Properties jpaProperties = new Properties();
         // MySQL: "validate" = check tables match the entities, never change them.
         // Tests:  "create-drop" = build the tables in H2 from the entities.
-        jpaProperties.setProperty("hibernate.hbm2ddl.auto", env.getRequiredProperty("hibernate.hbm2ddl.auto"));
+        jpaProperties.setProperty("hibernate.hbm2ddl.auto", env.getProperty("hibernate.hbm2ddl.auto", "validate"));
         jpaProperties.setProperty("hibernate.show_sql", env.getProperty("hibernate.show_sql", "false"));
         jpaProperties.setProperty("hibernate.format_sql", "true");
         // Run UPDATEs sorted by primary key. Two opposite transfers (A->B and B->A)

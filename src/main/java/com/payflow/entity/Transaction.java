@@ -12,6 +12,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -21,7 +22,8 @@ import java.time.LocalDateTime;
  * (Not to be confused with a database transaction: this is a payment record.)
  */
 @Entity
-@Table(name = "transactions")
+@Table(name = "transactions", uniqueConstraints = @UniqueConstraint(
+        name = "uk_transactions_sender_request", columnNames = { "from_account_id", "request_key" }))
 public class Transaction {
 
     @Id
@@ -30,6 +32,10 @@ public class Transaction {
 
     @Column(name = "reference_id", nullable = false, unique = true, length = 30)
     private String referenceId;
+
+    // Older transfers and failed attempts have no request key.
+    @Column(name = "request_key", length = 36, updatable = false)
+    private String requestKey;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "from_account_id", nullable = false)
@@ -90,6 +96,10 @@ public class Transaction {
 
     public void setReferenceId(String referenceId) {
         this.referenceId = referenceId;
+    }
+
+    public void setRequestKey(String requestKey) {
+        this.requestKey = requestKey;
     }
 
     public Account getFromAccount() {

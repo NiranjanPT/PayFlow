@@ -13,6 +13,8 @@ public interface TransactionDao {
 
     void save(Transaction transaction);
 
+    Optional<Transaction> findSuccessfulByRequestKey(Long senderAccountId, String requestKey);
+
     /** Total of this user's SUCCESSFUL outgoing transfers since the given time. */
     BigDecimal sumSentByUserSince(Long userId, LocalDateTime since);
 

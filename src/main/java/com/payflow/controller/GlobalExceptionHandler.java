@@ -1,11 +1,15 @@
 package com.payflow.controller;
 
 import com.payflow.exception.AccessDeniedException;
+import com.payflow.exception.InvalidCsrfTokenException;
 import com.payflow.exception.NotFoundException;
+import com.payflow.exception.TooManyAttemptsException;
 import com.payflow.exception.TransferException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.ConcurrencyFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ControllerAdvice;
@@ -26,6 +30,7 @@ import java.util.logging.Logger;
  *
  *   TransferException             -> flash message, back to the transfer form
  *   ConcurrencyFailureException   -> flash "please try again", back to the form
+ *   InvalidCsrfTokenException     -> flash "form expired", back to a fresh form
  *   AccessDeniedException         -> 403 error page
  *   NotFoundException             -> 404 error page
  *   anything else                 -> its own status (404, 405, 400) or 500
@@ -63,9 +68,20 @@ public class GlobalExceptionHandler {
         return "redirect:/transfer";
     }
 
+    /**
+     * A form came back without this session's CSRF token, usually because the
+     * page was opened before a logout, timeout or server restart. The request
+     * was not processed; show a fresh form (with a fresh token) instead of a
+     * dead-end 403 page.
+     */
+    @ExceptionHandler(InvalidCsrfTokenException.class)
+    public String handleInvalidCsrfToken(InvalidCsrfTokenException ex, RedirectAttributes redirectAttributes) {
+        redirectAttributes.addFlashAttribute("error", ex.getMessage());
+        return "redirect:" + ex.getRedirectPath();
+    }
+
     // ---------- everything else: an error page with the right HTTP status ----------
 
-    /** Thrown by AdminInterceptor when a normal user opens an /admin page. */
     @ExceptionHandler(AccessDeniedException.class)
     public ModelAndView handleAccessDenied(AccessDeniedException ex) {
         return errorPage(HttpStatus.FORBIDDEN, "Access denied", ex.getMessage());
@@ -74,6 +90,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NotFoundException.class)
     public ModelAndView handleNotFound(NotFoundException ex) {
         return errorPage(HttpStatus.NOT_FOUND, "Not found", ex.getMessage());
+    }
+
+    @ExceptionHandler(TooManyAttemptsException.class)
+    public ModelAndView handleTooManyAttempts(TooManyAttemptsException ex, HttpServletResponse response) {
+        response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()));
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return errorPage(HttpStatus.TOO_MANY_REQUESTS, "Please wait before trying again", ex.getMessage());
     }
 
     /**

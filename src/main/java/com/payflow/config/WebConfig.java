@@ -2,6 +2,7 @@ package com.payflow.config;
 
 import com.payflow.interceptor.AdminInterceptor;
 import com.payflow.interceptor.AuthInterceptor;
+import com.payflow.interceptor.CsrfInterceptor;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
@@ -52,13 +53,17 @@ public class WebConfig implements WebMvcConfigurer {
      * Interceptors run in the order they are added:
      *   1. AuthInterceptor:  every page needs a logged-in user, except login,
      *                        register and static files
-     *   2. AdminInterceptor: /admin/** additionally needs the ADMIN role
+     *   2. CsrfInterceptor: requests that change state need a valid session token
+     *   3. AdminInterceptor: /admin/** additionally needs the ADMIN role
      */
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new AuthInterceptor())
                 .addPathPatterns("/**")
                 .excludePathPatterns("/login", "/register", "/static/**");
+        registry.addInterceptor(new CsrfInterceptor())
+                .addPathPatterns("/**")
+                .excludePathPatterns("/static/**");
         registry.addInterceptor(new AdminInterceptor())
                 .addPathPatterns("/admin/**");
     }

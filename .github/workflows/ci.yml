@@ -1,0 +1,70 @@
+name: PayFlow CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: payflow
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Build and test with Maven
+        env:
+          DB_URL: jdbc:mysql://127.0.0.1:1/unused
+        run: |
+          echo 'db.password=ci-fixture' > src/main/resources/db.properties
+          mvn -B -ntp clean verify
+
+      - name: Check that the WAR excludes local database configuration
+        run: |
+          jar tf target/payflow.war > target/war-contents.txt
+          if grep -Fxq 'WEB-INF/classes/db.properties' target/war-contents.txt; then
+            echo 'Local db.properties was included in the WAR.'
+            exit 1
+          fi
+
+      - name: Verify the MySQL upgrade preserves existing transfers
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec -i "$MYSQL_CONTAINER" mysql payflow < db/migrations/V001__initial_schema.sql
+          docker exec -i "$MYSQL_CONTAINER" mysql payflow <<'SQL'
+          INSERT INTO users (username, full_name, email, password_hash, pin_hash)
+          VALUES ('legacy', 'Legacy', 'legacy@example.com', REPEAT('a', 60), REPEAT('a', 60));
+          INSERT INTO accounts (user_id, vpa, balance)
+          SELECT id, 'legacy@payflow', 100 FROM users WHERE username = 'legacy';
+          INSERT INTO transactions (reference_id, from_account_id, amount, status, created_at)
+          SELECT 'PF-LEGACY', id, 1, 'FAILED', CURRENT_TIMESTAMP(6) FROM accounts WHERE vpa = 'legacy@payflow';
+          SQL
+          docker exec -i "$MYSQL_CONTAINER" mysql payflow < db/migrations/V002__transfer_idempotency.sql
+          preserved=$(docker exec "$MYSQL_CONTAINER" mysql -N -B payflow --execute \
+            "SELECT COUNT(*) FROM transactions WHERE reference_id = 'PF-LEGACY' AND request_key IS NULL")
+          test "$preserved" = 1
+
+      - name: Verify fresh MySQL setup
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker cp db "$MYSQL_CONTAINER:/tmp/db"
+          docker exec "$MYSQL_CONTAINER" mysql --execute 'CREATE DATABASE payflow_fresh'
+          docker exec -i --workdir /tmp "$MYSQL_CONTAINER" mysql payflow_fresh < db/schema.sql
+          docker exec "$MYSQL_CONTAINER" mysql payflow_fresh --execute 'SELECT request_key FROM transactions LIMIT 0'

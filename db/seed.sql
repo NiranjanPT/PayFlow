@@ -1,8 +1,8 @@
 -- =====================================================================
--- PayFlow seed data. Run AFTER schema.sql:
+-- Optional admin for disposable local demos. Run after schema.sql:
 --     mysql -u payflow -p payflow < db\seed.sql
 --
--- Creates the one administrator. Demo login:
+-- Creates an administrator with a shared demo credential:
 --     username: admin      password: Admin@123
 -- The admin holds no account, so the PIN is never used; it is set to 0000
 -- only because the column is NOT NULL.

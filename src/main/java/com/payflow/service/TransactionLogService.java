@@ -14,10 +14,8 @@ import java.math.BigDecimal;
 /**
  * Writes the FAILED record for a transfer that broke a rule.
  *
- * Why a separate class? @Transactional works through a Spring proxy that
- * wraps the bean. If TransferService called its OWN method, the call would
- * not pass through the proxy and REQUIRES_NEW would be silently ignored.
- * Calling another bean goes through that bean's proxy, so it works.
+ * TransferService calls this after the rejected payment transaction has rolled
+ * back and released its connection. The audit record commits independently.
  */
 @Service
 public class TransactionLogService {
@@ -34,12 +32,8 @@ public class TransactionLogService {
     }
 
     /**
-     * REQUIRES_NEW: pause the caller's transaction, run this method in a
-     * brand-new one, and COMMIT it on return. When the caller's transfer then
-     * rolls back, this record has already been committed, so it survives.
-     *
-     * We receive ids, not entities: the caller's entities belong to the
-     * caller's (paused) persistence context, so we load our own copies.
+     * The transfer's entities belonged to its persistence context, so this
+     * transaction loads its own copies by ID.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(Long fromAccountId, Long toAccountId, BigDecimal amount,

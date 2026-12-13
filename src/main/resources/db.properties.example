@@ -1,5 +1,5 @@
-# Copy this file to db.properties (same folder) and put in your real password.
-# db.properties is git-ignored, so your password never reaches GitHub.
+# Copy this file to an external db.properties and set PAYFLOW_CONFIG to its
+# absolute path. DB_URL, DB_USERNAME, and DB_PASSWORD may also be set directly.
 
 db.driver=com.mysql.cj.jdbc.Driver
 db.url=jdbc:mysql://localhost:3306/payflow

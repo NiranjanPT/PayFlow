@@ -14,13 +14,17 @@ import com.payflow.exception.InvalidPinException;
 import com.payflow.exception.PayeeNotFoundException;
 import com.payflow.exception.SelfTransferException;
 import com.payflow.form.TransferForm;
+import com.payflow.security.CredentialAttemptLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.InOrder;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -34,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,6 +63,8 @@ class TransferServiceTest {
     private TransactionLogService transactionLogService;
     @Mock
     private PasswordEncoder passwordEncoder;
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     private TransferService transferService;
     private Account sender;
@@ -67,7 +74,8 @@ class TransferServiceTest {
     void setUp() {
         // Build the service by hand, passing in the mocks (constructor injection pays off here)
         transferService = new TransferService(accountDao, transactionDao, transactionLogService,
-                new ReferenceIdGenerator(), passwordEncoder);
+                new ReferenceIdGenerator(), passwordEncoder, new CredentialAttemptLimiter(), transactionManager);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
         User alice = new User("alice", "Alice", "alice@example.com", "pw-hash", "pin-hash", Role.USER);
         User bob = new User("bob", "Bob", "bob@example.com", "pw-hash", "pin-hash", Role.USER);
@@ -121,7 +129,9 @@ class TransferServiceTest {
                 () -> transferService.transfer(SENDER_USER_ID, form("bob@payflow", "100.00", "9999")));
 
         assertNothingChanged();
-        verify(transactionLogService).recordFailure(any(), any(), any(), any(), eq("Incorrect transaction PIN"));
+        InOrder order = inOrder(transactionManager, transactionLogService);
+        order.verify(transactionManager).rollback(any());
+        order.verify(transactionLogService).recordFailure(any(), any(), any(), any(), eq("Incorrect transaction PIN"));
     }
 
     @Test

@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.util.UUID;
 
 /**
  * The "Send money" form. Validation here catches typing mistakes before the
@@ -15,6 +16,9 @@ import java.math.BigDecimal;
  * a service must never trust its caller.
  */
 public class TransferForm {
+
+    @NotNull(message = "Reload the payment form and try again")
+    private UUID requestKey;
 
     @NotBlank(message = "Enter the payee's VPA")
     @Size(max = 50, message = "VPA is too long")
@@ -31,6 +35,14 @@ public class TransferForm {
     @NotBlank(message = "Enter your 4-digit PIN")
     @Pattern(regexp = "^\\d{4}$", message = "PIN must be exactly 4 digits")
     private String pin;
+
+    public UUID getRequestKey() {
+        return requestKey;
+    }
+
+    public void setRequestKey(UUID requestKey) {
+        this.requestKey = requestKey;
+    }
 
     public String getPayeeVpa() {
         return payeeVpa;

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.SessionAttribute;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * The "Send money" page.
@@ -40,10 +41,11 @@ public class TransferController {
     public String showTransferForm(@SessionAttribute(SessionUser.SESSION_KEY) SessionUser user,
                                    Model model, RedirectAttributes redirectAttributes) {
         if (!addAccountToModel(user, model)) {
-            redirectAttributes.addFlashAttribute("error", "Admins do not have an account to send money from.");
-            return "redirect:/dashboard";
+            return redirectWithoutAccount(redirectAttributes);
         }
-        model.addAttribute("transferForm", new TransferForm());
+        TransferForm form = new TransferForm();
+        form.setRequestKey(UUID.randomUUID());
+        model.addAttribute("transferForm", form);
         return "transfer";
     }
 
@@ -54,7 +56,14 @@ public class TransferController {
                            Model model,
                            RedirectAttributes redirectAttributes) {
         if (bindingResult.hasErrors()) {
-            addAccountToModel(user, model);
+            if (bindingResult.hasFieldErrors("requestKey")) {
+                redirectAttributes.addFlashAttribute("error",
+                        "The payment request was missing or invalid. Please try again using this form.");
+                return "redirect:/transfer";
+            }
+            if (!addAccountToModel(user, model)) {
+                return redirectWithoutAccount(redirectAttributes);
+            }
             return "transfer"; // same page, with field errors
         }
 
@@ -66,6 +75,11 @@ public class TransferController {
                         + transaction.getToAccount().getVpa()
                         + ". Reference: " + transaction.getReferenceId());
         return "redirect:/transfer";
+    }
+
+    private String redirectWithoutAccount(RedirectAttributes redirectAttributes) {
+        redirectAttributes.addFlashAttribute("error", "You need a PayFlow account to send money.");
+        return "redirect:/dashboard";
     }
 
     /** Puts the sender's account in the model; false for the admin, who has none. */

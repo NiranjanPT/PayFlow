@@ -133,9 +133,8 @@ Browser: GET http://localhost:8080/payflow/
 ## E. Persistence (database)
 
 ### 20. @PropertySource and Environment
-- **Where:** `PersistenceConfig`: `@PropertySource("classpath:db.properties")`, then `env.getRequiredProperty("db.url")` in `dataSource()`
-- **What:** Loads key=value settings from a file into Spring's `Environment`, so credentials live outside the code. `getRequiredProperty` fails fast if a key is missing, instead of carrying on with `null`.
-- **If removed:** Every `getRequiredProperty` throws `IllegalStateException: Required key 'db.driver' not found`. If the file itself is missing, startup fails with "I/O failure while processing configuration class PersistenceConfig" (you saw this on the first Cargo run).
+- **Where:** `PersistenceConfig` reads an optional external file selected by `payflow.config` and reads the resulting settings in `dataSource()`.
+- **What:** Spring's `Environment` gives environment variables precedence over the file. These settings let database credentials live outside the WAR. `getRequiredProperty` fails fast if the URL, username, or password is missing.
 
 ### 21. DataSource and connection pooling (HikariCP)
 - **Where:** `PersistenceConfig.dataSource()`
@@ -148,14 +147,14 @@ Browser: GET http://localhost:8080/payflow/
 - **If removed:** No Hibernate. In Phase 2 the DAOs could not get an `EntityManager`, and startup would fail.
 
 ### 23. `hibernate.hbm2ddl.auto`: validate vs create-drop
-- **Where:** set in `entityManagerFactory()` from `db.properties`: `validate` for MySQL, `create-drop` for tests
+- **Where:** `entityManagerFactory()` defaults to `validate`. `payflow-test.properties` overrides it to `create-drop`.
 - **What:** `validate` = compare entities to existing tables and refuse to start on a mismatch; never touch the schema. `create-drop` = build tables from entities at startup and drop them at shutdown. That's perfect for a throwaway H2 test database.
 - **If removed / set wrongly:** `update` on a real database lets Hibernate silently change production tables. `create` drops all real data on every restart. Leaving it unset gives no safety check at all.
 
 ### 24. Transaction manager and @EnableTransactionManagement
 - **Where:** `PersistenceConfig.transactionManager()` returns a `JpaTransactionManager`; `@EnableTransactionManagement` sits on `PersistenceConfig`
-- **What:** `@EnableTransactionManagement` makes Spring wrap `@Transactional` beans in a proxy. The proxy asks the transaction manager to begin, then commit (normal return) or roll back (exception). This is the base for Phase 3's "debit + credit in one transaction".
-- **If removed:** Without `@EnableTransactionManagement`, `@Transactional` is silently ignored: a crash after the debit would leave the money gone from one account and never arriving in the other. Without the manager bean, calling a `@Transactional` method fails with `NoSuchBeanDefinitionException`.
+- **What:** Spring wraps `@Transactional` beans in a proxy. It uses the same transaction manager as `TransferService` uses through `TransactionTemplate`.
+- **If removed:** Spring skips declarative transaction boundaries without `@EnableTransactionManagement`. Without the manager bean, both styles lose the component that starts and completes transactions.
 
 ### 25. JDBC Connection, DatabaseMetaData, try-with-resources
 - **Where:** Phase 1's `DatabaseInfoService.describeDatabase()` (removed in Phase 2; see the `git show` command at the top of this phase). Today our code never touches raw JDBC: Hibernate borrows and returns connections for us.
@@ -165,7 +164,7 @@ Browser: GET http://localhost:8080/payflow/
 ## F. Testing
 
 ### 26. Spring TestContext: @SpringJUnitWebConfig
-- **Where:** `AuthControllerTest` and `UserServiceTest`, class annotation `@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })`
+- **Where:** `@PayFlowIntegrationTest` wraps `@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })`.
 - **What:** Starts the real Spring contexts (`RootConfig` + `WebConfig`) inside JUnit 5, with a mock servlet environment instead of Tomcat. Combines `@ExtendWith(SpringExtension.class)`, `@ContextConfiguration` and `@WebAppConfiguration`.
 - **If removed:** `@Autowired WebApplicationContext` stays `null`, so the test throws `NullPointerException`. Without the web part, `@EnableWebMvc` cannot start (it needs a ServletContext).
 
@@ -174,16 +173,15 @@ Browser: GET http://localhost:8080/payflow/
 - **What:** Sends a fake HTTP request through the real DispatcherServlet in milliseconds, without starting Tomcat. We check the status, redirect URL, view name, model and flash messages. It doesn't compile or render the JSP, so JSP typos only show up in a real Tomcat.
 - **If removed:** You could only test the controller by deploying to Tomcat and clicking around: slow, manual, and not part of `mvn package`.
 
-### 28. Test classpath override plus H2 in-memory database
-- **Where:** `src/test/resources/db.properties` (H2, `create-drop`) vs `src/main/resources/db.properties` (MySQL, `validate`)
-- **What:** During tests Maven puts `test-classes` before `classes`, so `classpath:db.properties` finds the H2 file first. The same `PersistenceConfig` code runs against an in-memory database that needs no installation and vanishes after the run.
-- **If removed:** Tests would hit your real MySQL. They would fail on any machine without your password, and could mess up real data.
+### 28. An isolated in-memory database for tests
+- **Where:** `@PayFlowIntegrationTest` loads `src/test/resources/payflow-test.properties` through `@TestPropertySource`.
+- **What:** The test properties take precedence over deployment settings. The shared `PersistenceConfig` runs against H2 and creates temporary tables from the entities.
 
 ## G. Project hygiene
 
 ### 29. Git-ignored secrets with a committed `.example`
-- **Where:** `.gitignore` lists `src/main/resources/db.properties`; `db.properties.example` is committed
-- **What:** The real password stays only on your machine. The example file shows teammates exactly which keys they need to fill in.
+- **Where:** `.gitignore`, `db.properties` at the project root, and `src/main/resources/db.properties.example`.
+- **What:** The example file documents the keys. Deployment credentials come from environment variables or the external file, which stays outside the WAR.
 - **If removed:** The first `git push` publishes your database password to GitHub, where bots scan for leaked credentials within minutes.
 
 ---
@@ -208,9 +206,8 @@ Browser: POST /payflow/login  (username, password)
 ## H. Database schema and entity mapping
 
 ### 30. Hand-written schema + `hbm2ddl.auto=validate`
-- **Where:** `db/schema.sql` (tables, keys, `ENUM`, `CHECK (balance >= 0)`, indexes); `db/seed.sql` (admin user)
-- **What:** In a real company, DBAs control the schema with reviewed SQL scripts, not Hibernate. At startup Hibernate only *checks* that each entity matches its table. The `CHECK` constraint is a last safety net: even buggy Java can't store a negative balance.
-- **If removed:** Without `schema.sql`, `validate` stops startup: "Schema-validation: missing table [users]". Without the `CHECK`, a bug in the transfer code could save a negative balance unnoticed.
+- **Where:** `db/migrations/` defines the schema and `db/schema.sql` bootstraps an empty database. `db/seed.sql` is for demo accounts.
+- **What:** Versioned SQL defines tables, keys, checks, and indexes. Hibernate validates the mapped tables at startup. The database's balance check rejects a negative balance.
 
 ### 31. `@Entity`, `@Table`, `@Id`, `@GeneratedValue(IDENTITY)`, `@Column`
 - **Where:** `entity/User.java`, `Account.java`, `Transaction.java`
@@ -293,7 +290,7 @@ Browser: POST /payflow/login  (username, password)
 
 ### 46. BCrypt password and PIN hashing
 - **Where:** `RootConfig.passwordEncoder()`; `UserService.register()` (`encode`) and `login()` (`matches`); `db/seed.sql`
-- **What:** BCrypt is one-way, salted (same password → different hash each time) and deliberately slow, so a stolen table is expensive to crack. To check a login we hash the attempt and compare; the original is never stored or recovered. BCrypt reads only the first 72 bytes, hence `@Size(max = 72)`. A 4-digit PIN has only 10,000 values, so hashing slows an attacker down but can't make it strong; real systems also lock after a few wrong tries.
+- **What:** BCrypt is one-way, salted, and deliberately slow. It rejects input above 72 UTF-8 bytes when hashing, so registration validates the byte length before encoding. The application also limits repeated failed password and PIN checks.
 - **If removed (plain text):** One database leak exposes every password, and people reuse passwords on other sites.
 
 ### 47. Generic login error
@@ -313,7 +310,7 @@ Browser: POST /payflow/login  (username, password)
 
 ### 50. Logout via POST + `session.invalidate()`
 - **Where:** `AuthController.logout()`; the logout `<form method="post">` in `common/header.jspf`
-- **What:** `invalidate()` destroys the session and its badge. POST (not a link) means an `<img src=".../logout">` on another site can't log you out. PayFlow has no CSRF tokens (that would need Spring Security, which is out of scope); for transfers, the PIN is what protects against forged requests.
+- **What:** `invalidate()` destroys the session and its badge. Logout uses POST with a CSRF token issued to the session. `CsrfInterceptor` checks the token before the controller runs.
 - **If removed:** Without `invalidate()`, the "logged out" user's session stays valid on that browser.
 
 ## K. Web layer
@@ -397,42 +394,43 @@ Browser: POST /payflow/login  (username, password)
 ### The journey of one "send money" request
 
 ```
-POST /payflow/transfer (payeeVpa, amount, remark, pin)
-  -> AuthInterceptor (logged in?)  -> TransferController.transfer(@Valid TransferForm)
+POST /payflow/transfer (payeeVpa, amount, remark, pin, requestKey, _csrf)
+  -> AuthInterceptor -> CsrfInterceptor -> TransferController.transfer(@Valid TransferForm)
        typing mistakes?  -> return "transfer" (same page, field errors)
-  -> Spring proxy around TransferService: BEGIN transaction
   -> TransferService.transfer()
-       load sender + payee (plain reads, no locks)
-       check rules: amount > 0, PIN, not self, payee exists, balance, daily limit
-         rule broken? -> TransactionLogService.recordFailure()   [REQUIRES_NEW: own COMMIT]
-                      -> rethrow -> proxy ROLLS BACK -> GlobalExceptionHandler
+       TransactionTemplate begins a payment transaction
+       load sender, payee, and any earlier payment with this sender's key
+       check amount and PIN
+         replay? -> return the original record if the payload matches
+       check recipient, balance, and daily limit
+         rule broken? -> ROLLBACK -> TransactionLogService.recordFailure() [own COMMIT]
+                      -> rethrow -> GlobalExceptionHandler
                       -> flash "Payment failed: ..." -> redirect:/transfer
        sender.debit(); payee.credit()          (only in memory so far)
        accountDao.flush()  -> UPDATE accounts ... WHERE id=? AND version=?   (x2)
          0 rows updated?  -> ObjectOptimisticLockingFailureException
-                          -> ROLLBACK -> GlobalExceptionHandler -> "please try again"
+                          -> ROLLBACK -> check the key again in a fresh transaction
        transactionDao.save() -> INSERT INTO transactions (... 'SUCCESS' ...)
-  -> proxy COMMITS: both balances + the record become permanent together
+  -> TransactionTemplate commits both balances and the record together
   -> flash "Sent ₹... Reference: PF..." -> redirect:/transfer
 ```
 
 ## M. Transactions and locking
 
-### 65. `@Transactional`: all or nothing
+### 65. `TransactionTemplate` and atomic transfers
 - **Where:** `TransferService.transfer()`
-- **What:** Spring wraps the bean in a proxy. The proxy starts a transaction before the method, commits if it returns, and rolls back if a `RuntimeException` escapes. The debit, the credit and the SUCCESS record either all happen or none do. Careful: by default *checked* exceptions do NOT cause a rollback (`rollbackFor` changes that); ours are all unchecked.
-- **If removed:** With no transaction at all, Spring's shared `EntityManager` refuses to write ("No EntityManager with actual transaction available"). If instead the work were split into separately committed steps, or a failure were told not to roll back, a crash between the debit and the credit would leave money gone from one account and never arriving in the other. The Phase 3 experiment shows exactly that.
+- **What:** The template begins the payment transaction, commits on success, and rolls back on an exception. Debit, credit, and the success record commit together. `Propagation.NEVER` requires callers to leave this transaction boundary to the service.
+- **If removed:** Splitting debit and credit into independently committed writes could lose money during a crash between writes.
 
 ### 66. The proxy and the self-invocation trap
 - **Where:** why `TransactionLogService` is a separate class from `TransferService`
 - **What:** `@Transactional` only works when the call goes *through the proxy*, i.e. comes from another bean. A method calling another method of the same object (`this.recordFailure()`) skips the proxy, so its annotation is silently ignored.
-- **If removed (recordFailure moved into TransferService):** `REQUIRES_NEW` would be ignored, the FAILED record would join the transfer's transaction, and it would be rolled back along with it, so failures would vanish without a trace.
+- **If removed (recordFailure moved into TransferService):** Self-invocation would skip the annotated audit boundary. In the current flow the write would run after rollback, without an active transaction.
 
 ### 67. `Propagation.REQUIRES_NEW`
 - **Where:** `TransactionLogService.recordFailure()`
-- **What:** "Pause the caller's transaction, run me in a brand-new one, commit it, then resume the caller." The FAILED record is committed before the transfer rolls back, so it survives. We pass ids, not entities, because the caller's entities belong to the paused persistence context.
-- **If removed (default `REQUIRED`):** The record joins the transfer's transaction and is rolled back with it, so there's no audit trail of failed attempts.
-- **Watch out:** The new transaction can't see the paused one's uncommitted data, and it waits for any row locks the paused one holds. That's why every rule is checked *before* anything is written (#73), and why tests of this method can't be `@Transactional` (#85).
+- **What:** The audit method always starts a new transaction. PayFlow calls it after the payment rolls back and releases its connection. It loads the accounts by ID because the payment's persistence context is closed.
+- **Watch out:** Starting this write inside a pending payment would leave both transactions borrowing a connection. Enough simultaneous declines could exhaust the pool.
 
 ### 68. `Propagation.REQUIRED` (the default)
 - **Where:** every other `@Transactional` method; e.g. a `@Transactional` test calling `UserService.register()`
@@ -440,18 +438,18 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 - **If removed:** Not applicable (it's the default); just know the name when asked about propagation types.
 
 ### 69. Managed entities and dirty checking
-- **Where:** `TransferService.transfer()`, step 2: `sender.debit(amount); receiver.credit(amount);` with no `save()` call
+- **Where:** `TransferService.executePayment()` calls `sender.debit(amount); receiver.credit(amount);` without a `save()` call.
 - **What:** Entities loaded inside a transaction are *managed*: Hibernate remembers their original state and, at flush/commit, writes an UPDATE for every field that changed.
 - **If removed (entities detached):** Changes to detached objects are just Java changes; nothing is written unless you `merge()` them.
 
 ### 70. `flush()`: when SQL actually runs
-- **Where:** `AccountDao.flush()` called in `TransferService.transfer()`; the comment in `TransactionDaoImpl.save()`
+- **Where:** `AccountDao.flush()` inside `TransferService.executePayment()` and `TransactionDaoImpl.save()`.
 - **What:** Hibernate normally delays UPDATEs until commit. `flush()` sends them now, inside the transaction (still undoable by a rollback). One exception: `persist()` with an `IDENTITY` id INSERTs immediately, because MySQL must hand out the id.
 - **If removed:** The INSERT of the transaction row would run before the balance UPDATEs. On MySQL that lets two concurrent transfers deadlock (#72).
 
 ### 71. Optimistic locking in action
 - **Where:** `Account.version` (`@Version`), `accountDao.flush()`, `GlobalExceptionHandler.handleConcurrentUpdate()`; proven by `TransferIntegrationTest.concurrentTransfersFromOneAccountNeverOverdraw()`
-- **What:** Both transfers read version 0. The first `UPDATE ... WHERE version = 0` succeeds and sets version 1. The second matches 0 rows, so Hibernate throws `ObjectOptimisticLockingFailureException`, the transfer rolls back, and the user sees "please try again". *Optimistic* = assume conflicts are rare, detect them, retry. *Pessimistic* = lock the row when reading (`SELECT ... FOR UPDATE`, JPA `LockModeType.PESSIMISTIC_WRITE`) so others wait. That's safer for "hot" rows like a busy merchant's account, at the cost of waiting.
+- **What:** Both transfers read version 0. The first `UPDATE ... WHERE version = 0` succeeds and sets version 1. The second matches zero rows, so Hibernate throws an optimistic lock exception and the transfer rolls back. A fresh lookup returns the winner's transaction for an identical request key. If it was a separate payment, the user is asked to retry.
 - **If removed:** Both transfers succeed from the same stale balance (a "lost update"). The payees receive 12,000 while the payer is debited only 6,000: money is created out of nothing.
 
 ### 72. Deadlocks and lock ordering
@@ -460,9 +458,8 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 - **If removed:** Simultaneous opposite payments could fail with "Deadlock found when trying to get lock" (MySQL error 1213).
 
 ### 73. Validate first, change later
-- **Where:** `TransferService.transfer()`: the `try` block checks every rule before `debit`/`credit`
-- **What:** All rule checks are pure reads, and InnoDB's plain reads take no row locks. So when a rule fails, the paused transaction holds no locks, and `recordFailure` (#67) can write freely.
-- **If removed (debit first, check later):** The paused transaction would hold a lock on the sender's row, and the `REQUIRES_NEW` insert, which needs that row for its foreign-key check, would wait for a transaction that's waiting for it: the request hangs for MySQL's 50-second lock timeout.
+- **Where:** `TransferService.executePayment()` checks the rules before calling `debit` or `credit`.
+- **What:** A rejected payment reaches rollback before any balance is changed. The separate audit write can start once the payment's database work has ended.
 
 ## N. Business rules and design
 
@@ -472,7 +469,7 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 - **If removed (one generic exception):** Tests can't tell "wrong PIN" from "no money", and the code loses its self-documenting rule names.
 
 ### 75. Defence in depth
-- **Where:** `TransferForm` (`@DecimalMin`, `@Digits`), `TransferService` (re-checks `amount > 0`), `schema.sql` (`CHECK (balance >= 0)`), `@Version`
+- **Where:** `TransferForm` (`@DecimalMin`, `@Digits`), `TransferService` (re-checks `amount > 0`), the initial migration (`CHECK (balance >= 0)`), and `@Version`.
 - **What:** Several independent layers each stop bad money movements: the form catches typos, the service enforces rules even if called from elsewhere, and the database refuses negative balances even if the Java has a bug.
 - **If removed (form only):** Any other caller of the service (a future REST API, a batch job) would skip the rules entirely.
 
@@ -504,9 +501,9 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 - **If removed:** The user sees Spring's raw text: "Failed to convert property value of type 'java.lang.String' to required type 'java.math.BigDecimal'...".
 
 ### 81. Double-submit prevention
-- **Where:** the `<script>` at the bottom of `transfer.jsp`
-- **What:** Disables the Send button after the first click. Post/Redirect/Get already protects against refresh; this protects against impatient double-clicks. Real payment systems also send an *idempotency key* (a unique token per payment form) so the server can ignore a repeated request.
-- **If removed:** A double-click sends two POSTs, which means two separate payments.
+- **Where:** `TransferController`, `transfer.jsp`, `TransferService`, and `V002__transfer_idempotency.sql`.
+- **What:** Each form carries a UUID. The database keeps that key unique per sending account. A second valid submission with the same recipient, amount, and remark gets the original reference. A changed payment using the same key is rejected.
+- **If removed:** Retrying a request after the first payment commits could make a second payment.
 
 ## P. Testing
 
@@ -527,12 +524,11 @@ POST /payflow/transfer (payeeVpa, amount, remark, pin)
 
 ### 85. Non-transactional integration tests with cleanup
 - **Where:** `TransferIntegrationTest`, `TransferControllerTest` (`@AfterEach cleanUp()` with `JdbcTemplate`)
-- **What:** These tests need real commits: separate threads and the `REQUIRES_NEW` record can't see a test transaction's uncommitted users. So they commit for real and delete the rows afterwards.
-- **If removed (`@Transactional` on the class):** `recordFailure` can't see the uncommitted accounts, and the concurrent threads can't see the test's data. Tests fail for reasons unrelated to the code.
+- **What:** Payment threads and independent audit writes need committed accounts. The tests commit changes through the service and delete their rows after each test.
 
 ### 86. Concurrency testing
 - **Where:** `TransferIntegrationTest.concurrentTransfersFromOneAccountNeverOverdraw()`: `ExecutorService`, `CountDownLatch`, `Future`, `@RepeatedTest(5)`
-- **What:** Two threads wait at a latch (`startSignal`) and are released together, so both read the balance before either writes. The test asserts what must ALWAYS be true (one success, balance never below zero, total money unchanged), whichever thread wins. It's repeated because timing varies; the printed output showed a real `@Version` collision in every round.
+- **What:** A latch starts two requests together. The test asserts that exactly one succeeds, the sender's balance stays nonnegative, and total money stays constant. A separate test submits the same key twice concurrently and checks that both requests return one reference.
 - **If removed:** "Two payments at once" would only ever be tested by luck in production.
 
 ---
@@ -629,7 +625,7 @@ GET /payflow/history?from=2026-11-01&to=2026-11-21&page=1
 
 ### 100. Utility class and an export cap
 - **Where:** `CsvUtils` (`final` class, `private` constructor, `static` methods); `HistoryService.MAX_EXPORT_ROWS`
-- **What:** `final` + private constructor = "nobody can create or extend this; just call its static methods". The 10,000-row cap stops one huge export from pulling millions of rows into memory.
+- **What:** `CsvUtils` exposes static CSV escaping helpers. The export reads up to one row past its 10,000-row limit to detect overflow. If the range exceeds the limit, the history page asks for a smaller range.
 - **If removed (no cap):** One user exporting ten years of history could slow the server for everyone.
 
 ## S. Testing
@@ -655,7 +651,7 @@ GET /payflow/history?from=2026-11-01&to=2026-11-21&page=1
 
 ### 103. Role check with a second interceptor
 - **Where:** `interceptor/AdminInterceptor.preHandle()`; registered in `WebConfig.addInterceptors()` for `/admin/**`
-- **What:** Interceptors run in the order they are registered. `AuthInterceptor` first answers "is anyone logged in?" (no means redirect to login). `AdminInterceptor` then answers "is it an admin?" (no means `AccessDeniedException`). An exception thrown in `preHandle` goes to the same `@ControllerAdvice` as controller exceptions, so it gets the same 403 page.
+- **What:** `AuthInterceptor` checks the login session, `CsrfInterceptor` verifies tokens for state-changing requests, and `AdminInterceptor` checks the role. Exceptions from `preHandle` reach the same `@ControllerAdvice` as controller exceptions.
 - **If removed:** Any logged-in user who typed `/payflow/admin/transactions` would see every customer's transactions and could flag them. Hiding the menu link is not security.
 
 ### 104. `@RequestMapping` on the class: a URL prefix

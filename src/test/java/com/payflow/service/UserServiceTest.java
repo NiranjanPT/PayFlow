@@ -1,7 +1,7 @@
 package com.payflow.service;
 
-import com.payflow.config.RootConfig;
-import com.payflow.config.WebConfig;
+import com.payflow.PayFlowIntegrationTest;
+import com.payflow.dao.AccountDao;
 import com.payflow.dao.UserDao;
 import com.payflow.dto.SessionUser;
 import com.payflow.entity.Account;
@@ -10,9 +10,10 @@ import com.payflow.entity.User;
 import com.payflow.exception.RegistrationException;
 import com.payflow.form.RegistrationForm;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -22,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 /**
  * Integration test on H2: real service, real DAOs, real Hibernate.
@@ -29,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @Transactional on a test class = every test is rolled back at the end,
  * so tests never see each other's data.
  */
-@SpringJUnitWebConfig(classes = { RootConfig.class, WebConfig.class })
+@PayFlowIntegrationTest
 @Transactional
 class UserServiceTest {
 
@@ -41,6 +45,9 @@ class UserServiceTest {
 
     @Autowired
     private UserDao userDao;
+
+    @Autowired
+    private AccountDao accountDao;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -85,6 +92,29 @@ class UserServiceTest {
         RegistrationException e = assertThrows(RegistrationException.class,
                 () -> userService.register(form("dave2", "dave@example.com")));
         assertEquals("email", e.getField());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"carol, other@example.com, username", "carol2, carol@example.com, email"})
+    void registerReportsDuplicatesEnforcedByTheDatabase(String username, String email, String field) {
+        userService.register(form("carol", "carol@example.com"));
+        UserDao staleDuplicateChecks = mock(UserDao.class, delegatesTo(userDao));
+        doReturn(false).when(staleDuplicateChecks).existsByUsername(username);
+        doReturn(false).when(staleDuplicateChecks).existsByEmail(email);
+        UserService service = new UserService(staleDuplicateChecks, accountDao, passwordEncoder);
+
+        RegistrationException e = assertThrows(RegistrationException.class, () -> service.register(form(username, email)));
+        assertEquals(field, e.getField());
+    }
+
+    @Test
+    void aMultibytePasswordAtTheBcryptByteLimitCanBeUsedToLogIn() {
+        String password = "é".repeat(36);
+        RegistrationForm registration = form("unicode", "unicode@example.com");
+        registration.setPassword(password);
+        userService.register(registration);
+
+        assertTrue(userService.login("unicode", password).isPresent());
     }
 
     @Test

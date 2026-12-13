@@ -74,6 +74,7 @@
                                              The hidden filter fields let the controller send us back to this page. --%>
                                         <c:url var="flagUrl" value="/admin/transactions/${tx.id}/flag"/>
                                         <form method="post" action="${flagUrl}" class="m-0">
+                                            <%@ include file="/WEB-INF/views/common/csrf.jspf" %>
                                             <input type="hidden" name="flagged" value="${not tx.flagged}">
                                             <input type="hidden" name="from" value="${filter.from}">
                                             <input type="hidden" name="to" value="${filter.to}">

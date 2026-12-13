@@ -1,8 +1,8 @@
 package com.payflow.exception;
 
 /**
- * Thrown when registration breaks a business rule (username or email already
- * taken). It remembers which form field caused it, so the controller can show
+ * Thrown when registration breaks a business rule.
+ * It remembers which form field caused it, so the controller can show
  * the message next to that field.
  *
  * It extends RuntimeException, so Spring rolls back the @Transactional method

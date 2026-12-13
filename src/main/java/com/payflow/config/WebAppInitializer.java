@@ -6,6 +6,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.SessionTrackingMode;
 import org.springframework.web.filter.CharacterEncodingFilter;
 import org.springframework.web.servlet.support.AbstractAnnotationConfigDispatcherServletInitializer;
+import org.springframework.web.util.HttpSessionMutexListener;
 
 import java.util.EnumSet;
 
@@ -41,6 +42,7 @@ public class WebAppInitializer extends AbstractAnnotationConfigDispatcherServlet
         // Keep the session id in a cookie only, never in the URL (";jsessionid=..."),
         // where it would leak through browser history, server logs and the Referer header.
         servletContext.setSessionTrackingModes(EnumSet.of(SessionTrackingMode.COOKIE));
+        servletContext.addListener(HttpSessionMutexListener.class);
     }
 
     @Override

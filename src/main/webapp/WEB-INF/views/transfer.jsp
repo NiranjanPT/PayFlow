@@ -13,6 +13,8 @@
 
                 <c:url var="transferUrl" value="/transfer"/>
                 <form:form modelAttribute="transferForm" action="${transferUrl}" method="post" id="transferForm">
+                    <%@ include file="/WEB-INF/views/common/csrf.jspf" %>
+                    <form:hidden path="requestKey" htmlEscape="true"/>
                     <div class="mb-3">
                         <form:label path="payeeVpa" cssClass="form-label">Payee VPA</form:label>
                         <form:input path="payeeVpa" cssClass="form-control" cssErrorClass="form-control is-invalid"
